@@ -1,0 +1,39 @@
+schema: spec-driven
+
+context: |
+  s3-photo-gallery is an open-source, bring-your-own AWS photo manager.
+  The repository starts from a TypeScript CDK scaffold. The gallery is planned.
+  bin/s3-photo-gallery.ts loads lib/stacks.json. Stacks live in lib/, Lambda
+  code in handlers/, shared layers in layers/, and the PWA in static-website/.
+  Recommend full self-hosting. Support an owner API alone or with its site,
+  and an optional static site at photos.industrialcuriosity.com with explicit
+  publisher trust. No central registration, connector service or storage.
+  Each owner API binds one library. Multiple connectors stay on the device.
+  Use a Lambda authorizer with owner-generated keys. Keep originals private
+  and immutable. Serve media directly from S3 with short-lived signed URLs.
+  Coordinate photo-copy changes through handover documents only. The producer
+  owns provisioning, ingestion and thumbnails. Use an isolated v2 DynamoDB
+  table and keep legacy writers out. Target 50,000 items from first release.
+  Keep source identities, migration approval and UNSET local to photo-copy.
+  Gallery Trash is independent. Union verified albums for identical files.
+  Filter by original capture day and sort by UTC instant. Preserve extensions,
+  manual dates and revision checks. Bulk edits must be idempotent.
+  Follow the Sudoku PWA versioning pattern with at most one application update
+  attempt per twelve hours across tabs. Keep release checks separate from sync.
+  Consult docs/ for design evidence and openspec/specs/ for accepted behavior.
+  Treat active changes as proposals until implemented and verified.
+
+rules:
+  proposal:
+    - State the user outcome, scope exclusions and affected owners or repositories.
+    - Identify new infrastructure, operating costs and changes to publisher trust.
+  design:
+    - Trace affected flows through authorization, failure recovery and rollback.
+    - Specify catalog compatibility, isolation and producer handover when relevant.
+  specs:
+    - Express observable outcomes with concrete WHEN and THEN scenarios.
+    - Cover affected failure modes, retries and cross-library isolation.
+  tasks:
+    - Separate implementation, documentation and verification into checkable steps.
+    - Use npm run build and npm run test for code changes and CDK synth and diff for infrastructure.
+    - Require explicit owner approval before deployment or live migration.

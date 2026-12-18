@@ -1,17 +1,19 @@
-// import * as cdk from 'aws-cdk-lib/core';
-// import { Template } from 'aws-cdk-lib/assertions';
-// import * as S3PhotoGallery from '../lib/s3-photo-gallery-stack';
+import { expect, test } from "@jest/globals";
+import loadSensitiveJson from "../bin/load-sensitive-json";
 
-// example test. To run these tests, uncomment this file along with the
-// example resource in lib/s3-photo-gallery-stack.ts
-test('SQS Queue Created', () => {
-//   const app = new cdk.App();
-//     // WHEN
-//   const stack = new S3PhotoGallery.S3PhotoGalleryStack(app, 'MyTestStack');
-//     // THEN
-//   const template = Template.fromStack(stack);
+test("stack initialization requires an account and resolves it from the environment", () => {
+    const previous = process.env.AWS_ACCOUNT_NO;
+    try {
+        delete process.env.AWS_ACCOUNT_NO;
+        expect(() => loadSensitiveJson("lib/stacks.json")).toThrow(
+            'Missing environment variable "AWS_ACCOUNT_NO"'
+        );
 
-//   template.hasResourceProperties('AWS::SQS::Queue', {
-//     VisibilityTimeout: 300
-//   });
+        process.env.AWS_ACCOUNT_NO = "000000000000";
+        const stacks = loadSensitiveJson("lib/stacks.json");
+        expect(stacks["dev-us"].account).toBe("000000000000");
+    } finally {
+        if (previous === undefined) delete process.env.AWS_ACCOUNT_NO;
+        else process.env.AWS_ACCOUNT_NO = previous;
+    }
 });
