@@ -1,17 +1,149 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
     <head>
-        <title>AWS CDK Javascript Dev Guide Sample</title>
-        <script src="/js/sample.js"></script>
-        <script lang="javascript">
-            function init() {
-                // set current_time span value to the current time
-                document.getElementById("current_time").innerText = getFormattedDate();
-            }
-        </script>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="referrer" content="no-referrer" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
+        />
+        <title>Photo Gallery</title>
+        <link rel="manifest" href="__ROOT__app.webmanifest" />
+        <link rel="icon" href="__ROOT__icon.svg" />
+        <link rel="stylesheet" href="__ROOT__shell.css" />
+        <link rel="stylesheet" href="__ROOT__manager.css" />
+        <script type="module" src="__ROOT__app.mjs"></script>
     </head>
-    <body onload="init()">
-        <h1>Under construction</h1>
-        Current date: <b><span id="current_time"></span></b>
+    <body>
+        <header id="mast">
+            <img src="__ROOT__icon.svg" width="36" alt="" /><strong
+                >Photo Gallery</strong
+            ><small>__VERSION__</small>
+            <button id="upgrade" hidden>Refresh to update</button
+            ><button id="switch" hidden>Libraries</button>
+        </header>
+        <div id="status" role="status"></div>
+        <main id="setup">
+            <section id="welcome">
+                <svg viewBox="0 0 400 300" aria-hidden="true">
+                    <defs>
+                        <clipPath id="frame">
+                            <rect
+                                x="65"
+                                y="20"
+                                width="270"
+                                height="260"
+                                rx="8"
+                            />
+                        </clipPath>
+                    </defs>
+                    <rect
+                        x="65"
+                        y="20"
+                        width="270"
+                        height="260"
+                        rx="8"
+                        fill="#dae7dc"
+                        transform="rotate(-12 200 150)"
+                    />
+                    <rect
+                        x="65"
+                        y="20"
+                        width="270"
+                        height="260"
+                        rx="8"
+                        fill="#e2b78c"
+                        transform="rotate(9 200 150)"
+                    />
+                    <g clip-path="url(#frame)">
+                        <rect width="400" height="300" fill="#f5ddba" />
+                        <circle cx="245" cy="99" r="43" fill="#e58050" />
+                        <path
+                            d="M0 195 150 81 260 201 351 110 400 270H0"
+                            fill="#98b4a5"
+                        />
+                        <path
+                            d="M0 240 Q170 240 250 154 T400 150 V300H0"
+                            fill="#367976"
+                        />
+                        <path d="M0 142 Q190 174 300 300H0" fill="#124644" />
+                        <path d="M0 252H400V300H0" fill="#fffdf6" />
+                    </g>
+                </svg>
+                <h1>Your photo libraries</h1>
+                <p>
+                    Browse and edit photos directly in your own AWS storage.
+                    Your connections stay in this browser.
+                </p>
+            </section>
+            <section id="panel">
+                <div id="trust" hidden>
+                    <h2>Before you connect</h2>
+                    <p>
+                        We recommend hosting the entire gallery yourself. The
+                        publisher of this site can change its code to read your
+                        keys, cached photos and connected libraries.
+                    </p>
+                    <button id="accept">
+                        I understand and trust this site
+                    </button>
+                </div>
+                <form id="connect" hidden>
+                    <h2>Connect a library</h2>
+                    <p>Run <code>npm run connect:api</code> in your gallery
+                        checkout to get the API endpoint and find the matching
+                        connector key. Paste the endpoint first, then the key file
+                        contents. Choose any display name.</p>
+                    <label>Library<select id="saved"></select></label>
+                    <label
+                        >Display name<input
+                            id="label"
+                            required
+                            maxlength="64"
+                            placeholder="Family photos"
+                    /></label>
+                    <label
+                        >API endpoint<input
+                            id="endpoint"
+                            required
+                            type="url"
+                            placeholder="https://…"
+                            autocomplete="off"
+                    /></label>
+                    <label id="credential"
+                        >Connector key<input
+                            id="key"
+                            required
+                            type="password"
+                            autocomplete="off"
+                    /></label>
+                    <label class="tick"
+                        ><input type="checkbox" id="cache" checked /> Cache
+                        metadata and previews on this device</label
+                    >
+                    <label class="tick"
+                        ><input type="checkbox" id="remember" /> Remember key
+                        with a passphrase</label
+                    >
+                    <label id="password" hidden
+                        >Passphrase<input
+                            type="password"
+                            id="pass"
+                            minlength="10"
+                            autocomplete="off"
+                    /></label>
+                    <p id="hint">
+                        Use a private device. Cached library data is stored
+                        locally without encryption.
+                    </p>
+                    <button type="submit" id="open">Open library</button>
+                    <button id="forget" type="button" hidden>
+                        Forget library
+                    </button>
+                </form>
+            </section>
+        </main>
+        <main id="gallery" hidden></main>
     </body>
 </html>

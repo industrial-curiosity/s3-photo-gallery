@@ -1,6 +1,6 @@
 # A bring-your-own photo gallery
 
-Design for review · 18 December 2026 · no deployment changes
+Design targets · 18 December 2026 · See the [implementation and verification status](gallery-rehearsal.md).
 
 ## Product boundary
 

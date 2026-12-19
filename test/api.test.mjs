@@ -1,0 +1,504 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createHandler } from "../handlers/gallery/index.mjs";
+import {
+    albumUnion,
+    applyPatch,
+    decode,
+    instant,
+    normalize,
+} from "../handlers/gallery/catalog.mjs";
+
+const bytes = readFileSync(new URL("../docs/gallery-v2.json", import.meta.url));
+const f = JSON.parse(bytes);
+const config = { pk: f.control.PK, root: "photo-copy/personal/" };
+const env = {
+    LIBRARY: "personal",
+    PREFIX: "photo-copy",
+    GENERATION: "1",
+    CATALOG_ID: f.control.catalogId,
+    TABLE: "t",
+    BUCKET: "photos",
+};
+const id = "1".repeat(64);
+const attr = (value) => {
+    if (typeof value === "string") return { S: value };
+    if (typeof value === "boolean") return { BOOL: value };
+    if (typeof value === "number") return { N: String(value) };
+    if (Array.isArray(value)) return { L: value.map(attr) };
+    return {
+        M: Object.fromEntries(
+            Object.entries(value).map(([k, v]) => [k, attr(v)]),
+        ),
+    };
+};
+function wire(item) {
+    const row = attr(item).M;
+    for (const k of ["sequence", "generation"])
+        if (item[k]) row[k] = { N: item[k] };
+    return row;
+}
+const schema = (hash, range) => [
+    { AttributeName: hash, KeyType: "HASH" },
+    { AttributeName: range, KeyType: "RANGE" },
+];
+
+function library() {
+    const rows = new Map(
+        [f.control, ...f.media, ...f.examples].map((item) => [
+            item.SK,
+            wire(item),
+        ]),
+    );
+    const index = {
+        IndexName: "Browse",
+        IndexStatus: "ACTIVE",
+        Projection: { ProjectionType: "KEYS_ONLY" },
+        KeySchema: schema("browsePK", "browseSK"),
+    };
+    const state = {
+        rows,
+        index,
+        queries: [],
+        pages: [],
+        commits: [],
+        signed: [],
+    };
+    async function send(command) {
+        const input = command.input;
+        switch (command.constructor.name) {
+            case "DescribeTableCommand":
+                return {
+                    Table: {
+                        TableStatus: "ACTIVE",
+                        GlobalSecondaryIndexes: [index],
+                        KeySchema: schema("PK", "SK"),
+                        AttributeDefinitions: [
+                            "PK",
+                            "SK",
+                            "browsePK",
+                            "browseSK",
+                        ].map((AttributeName) => ({
+                            AttributeName,
+                            AttributeType: "S",
+                        })),
+                    },
+                };
+            case "GetItemCommand":
+                return { Item: rows.get(input.Key.SK.S) };
+            case "QueryCommand":
+                state.queries.push(input);
+                return state.pages.shift();
+            case "BatchGetItemCommand":
+                return {
+                    Responses: {
+                        t: input.RequestItems.t.Keys.map((k) =>
+                            rows.get(k.SK.S),
+                        ).filter(Boolean),
+                    },
+                };
+            case "TransactWriteItemsCommand": {
+                const actions = input.TransactItems;
+                if (state.contention && actions.length > 1) {
+                    state.contention = false;
+                    rows.get("CONTROL").sequence.N = "5";
+                    throw Object.assign(new Error(), {
+                        name: "TransactionCanceledException",
+                    });
+                }
+                for (const { Update, Put, Delete } of actions) {
+                    if (Update)
+                        rows.get("CONTROL").sequence =
+                            Update.ExpressionAttributeValues[":next"];
+                    if (Put) rows.set(Put.Item.SK.S, Put.Item);
+                    if (Delete) rows.delete(Delete.Key.SK.S);
+                }
+                state.commits.push(actions);
+                if (state.lose && actions.length > 1) {
+                    state.lose = false;
+                    throw new Error("private provider diagnostic");
+                }
+                return {};
+            }
+            default:
+                throw new Error("Unexpected command");
+        }
+    }
+    const handle = createHandler(env, send, async (input) => {
+        state.signed.push(input);
+        return "signed";
+    });
+    state.call = async (
+        path,
+        query = {},
+        body,
+        method = body ? "POST" : "GET",
+    ) => {
+        const r = await handle({
+            requestContext: { http: { method } },
+            rawPath: "/v2/" + path,
+            queryStringParameters: query,
+            body: JSON.stringify(body),
+        });
+        return { status: r.statusCode, ...JSON.parse(r.body) };
+    };
+    return state;
+}
+
+test("4f88c52 producer fixtures preserve dates, extension precision, album provenance and independent Trash", () => {
+    assert.equal(
+        createHash("sha256").update(bytes).digest("hex"),
+        "55ca0b95fc46ac071f8af40832759683dec9791b5c92436058254b0e0a7ba962",
+    );
+    const items = f.media.map((item) => decode(wire(item), config));
+    assert.deepEqual(
+        items.map((item, i) => [f.workspaceTrashed[i], item.cloudTrashed]),
+        [
+            [false, false],
+            [false, true],
+            [true, false],
+            [true, true],
+        ],
+    );
+    assert.deepEqual(
+        items
+            .filter((item) => item.payloadHash === items[2].payloadHash)
+            .map((item) => item.revision),
+        ["r3", "r4"],
+    );
+    assert.deepEqual(
+        albumUnion([
+            ...items[0].albums,
+            { key: "sea", label: "Sea", copy: "10" },
+            { key: "lake", label: "Lake", copy: "0" },
+        ]),
+        f.cases.albumUnion.expected,
+    );
+    const row = wire(f.media[0]);
+    row.data.S = row.data.S.replace('"keep"', "9007199254740993.234");
+    const updated = applyPatch(
+        row,
+        { title: "New" },
+        "updated",
+        "5",
+        config.pk,
+    );
+    assert.match(updated.data.S, /"opaque":9007199254740993\.234/);
+    assert.equal(updated.futureFlag.BOOL, true);
+    assert.equal(updated.browseSK.S, row.browseSK.S);
+    assert.equal(decode(updated, config).date, items[0].date);
+    assert.equal(items[1].rotation, 0);
+    updated.revision.S = "stale";
+    assert.throws(() => decode(updated, config));
+});
+
+test("Go whitespace, byte ordering and limits apply before deduplication", () => {
+    assert.deepEqual(
+        normalize({ tags: ["İ", "ΟΣ", "\u0085É ", "É", "猫", "Z"] }).tags,
+        ["i", "z", "é", "οσ", "猫"],
+    );
+    assert.throws(() => normalize({ tags: Array(51).fill("a") }));
+    assert.throws(() => normalize({ tags: ["猫".repeat(27)] }));
+    assert.throws(() => instant("2026-02-29T00:00:00Z"));
+    assert.equal(
+        instant("2026-01-01T23:30:00.00001-02:00"),
+        "2026-01-02T01:30:00.000010000Z",
+    );
+});
+
+test("library guards reject legacy, inactive, changed and cross-library requests", async () => {
+    const s = library();
+    assert.equal((await s.call("library")).sequence, "4");
+    assert.equal(
+        (await s.call("library", { library: "personal2" })).status,
+        400,
+    );
+    s.index.IndexStatus = "CREATING";
+    assert.equal((await s.call("library")).status, 409);
+    s.index.IndexStatus = "ACTIVE";
+    for (const [k, v] of [
+        ["schemaVersion", { N: "1" }],
+        ["generation", { N: "2" }],
+        ["catalogId", { S: "other" }],
+        ["state", { S: "building" }],
+    ]) {
+        s.rows.set("CONTROL", { ...wire(f.control), [k]: v });
+        assert.equal((await s.call("library")).status, 409);
+    }
+});
+
+test("Browse rechecks stale facets, capture days, widened bounds and full cursors", async () => {
+    const s = library();
+    const hit = wire(f.examples[1]);
+    const stale = { ...hit, SK: { S: hit.SK.S.replace("T00", "T01") } };
+    s.pages.push(
+        { Items: [stale], LastEvaluatedKey: stale },
+        { Items: [hit], LastEvaluatedKey: hit },
+    );
+    const query = {
+        tag: "Été",
+        from: "2026-01-01",
+        to: "2026-01-01",
+        limit: "1",
+    };
+    const result = await s.call("media", query);
+    assert.deepEqual(
+        result.items.map((item) => item.id),
+        [id],
+    );
+    assert.equal(s.queries[0].ExpressionAttributeValues[":lo"].S, "2025-12-31");
+    assert.deepEqual(s.queries[1].ExclusiveStartKey, stale);
+    assert.equal(
+        (
+            await s.call("media", {
+                ...query,
+                trash: "true",
+                cursor: result.cursor,
+            })
+        ).status,
+        400,
+    );
+    s.pages.push({ Items: [] });
+    await s.call("media", { ...query, cursor: result.cursor });
+    assert.deepEqual(s.queries.at(-1).ExclusiveStartKey, hit);
+    s.pages.push({ Items: [hit] });
+    assert.deepEqual(
+        (await s.call("media", { tag: "été", to: "2025-12-31" })).items,
+        [],
+    );
+});
+
+test("snapshot resumes from committed key and fails closed on history gaps or regressions", async () => {
+    const s = library();
+    const last = wire({ PK: config.pk, SK: "MEDIA#" + id });
+    s.pages.push(
+        { Items: [wire(f.media[0])], LastEvaluatedKey: last },
+        { Items: [wire(f.media[1])] },
+    );
+    const first = await s.call("snapshot");
+    assert.equal(first.sequence, "4");
+    const second = await s.call("snapshot", { cursor: first.cursor });
+    assert.equal(second.items[0].revision, "r2");
+    assert.equal(s.queries[1].ConsistentRead, true);
+    assert.deepEqual(s.queries[1].ExclusiveStartKey, last);
+    const log = { Items: [wire(f.examples[3])] };
+    s.pages.push(log, log);
+    assert.equal(
+        (await s.call("changes", { after: "3" })).items[0].media.revision,
+        "r4",
+    );
+    for (const after of ["2", "5"])
+        assert.equal((await s.call("changes", { after })).status, 409);
+});
+
+test("date edits, disjoint merge, fifty fixed slots, obsolete tails and conflicts", async () => {
+    const s = library();
+    const row = s.rows.get("MEDIA#" + id);
+    const vector = f.cases.replaceTags;
+    row.data.S = JSON.stringify({
+        ...JSON.parse(row.data.S),
+        tags: vector.before,
+    });
+    const send = (body) => s.call("media/" + id, {}, body, "PATCH");
+    const edit = {
+        revision: "old",
+        operationId: "one",
+        patch: { tags: vector.after },
+        base: { tags: vector.before },
+    };
+    const result = await send(edit);
+    assert.equal(result.status, 200);
+    const actions = s.commits[0];
+    assert.equal(actions.filter((a) => a.Delete).length, 0);
+    assert.deepEqual(
+        actions
+            .filter((a) => a.Put?.Item.SK.S.includes("#T"))
+            .map((a) => a.Put.Item),
+        vector.expectedSlots.map(wire),
+    );
+    assert.match(actions[0].Update.ConditionExpression, /catalogId/);
+    assert.equal(actions[1].Put.ExpressionAttributeValues[":old"].S, "r1");
+    assert.equal((await send({ ...edit, operationId: "stale" })).status, 409);
+    const date = "2026-03-02T12:00:00.123+01:00";
+    const next = await send({
+        revision: result.revision,
+        operationId: "two",
+        patch: { tags: ["last"], date, cloudTrashed: true },
+    });
+    assert.equal(next.media.dateOrigin, "manual");
+    assert.equal(s.commits[1].filter((a) => a.Delete).length, 49);
+    assert.equal(
+        s.rows.get("FACET#" + id + "#T00").browsePK.S,
+        config.pk + "#TRASH#TAG#bGFzdA",
+    );
+});
+
+test("640-item preflight, interrupted delivery, contention and durable replay after producer edit", async () => {
+    const s = library();
+    const items = Array.from({ length: 640 }, (_, i) => {
+        const asset = i.toString(16).padStart(64, "0");
+        const row = wire(
+            JSON.parse(JSON.stringify(f.media[0]).replaceAll(id, asset)),
+        );
+        s.rows.set(row.SK.S, row);
+        return {
+            id: asset,
+            revision: "r1",
+            operationId: "op" + i,
+            patch: { title: "Edited" },
+        };
+    });
+    const send = (offset = 0) =>
+        s.call("batches", {}, { batchId: "batch", items, offset });
+    items[639].revision = "wrong";
+    assert.equal((await send()).status, 409);
+    assert.equal(s.commits.length, 0);
+    items[639].revision = "r1";
+    s.lose = true;
+    s.contention = true;
+    const first = await send();
+    assert.equal(first.offset, 10);
+    assert.equal(first.results[0].replayed, true);
+    const sk = "MEDIA#" + items[0].id;
+    s.rows.set(
+        sk,
+        applyPatch(
+            s.rows.get(sk),
+            { title: "Producer" },
+            "producer",
+            "16",
+            config.pk,
+        ),
+    );
+    s.rows.get("CONTROL").sequence = { N: "16" };
+    const replay = await send();
+    assert.equal(replay.results[0].revision, first.results[0].revision);
+    assert.equal(replay.results[0].media.title, "Producer");
+    assert.equal(s.commits.length, 11);
+    for (let offset = 10; offset !== null;) {
+        const result = await send(offset);
+        assert.equal(result.status, 200);
+        offset = result.offset;
+    }
+    assert.equal(s.commits.length, 641);
+    assert.equal(s.rows.get("CONTROL").sequence.N, "646");
+    items[0].patch.title = "Changed";
+    assert.equal((await send()).status, 409);
+});
+
+test("signed URLs derive only from validated server paths and ready thumbnails", async () => {
+    const s = library();
+    const video = "2".repeat(64);
+    const urls = (body) => s.call("media-urls", {}, body);
+    const request = { ids: [id, video], variant: "320" };
+    assert.deepEqual((await urls(request)).urls, { [id]: "signed" });
+    assert.equal(
+        s.signed[0].Key,
+        config.root + "thumbnails/v1/" + id + "/320.webp",
+    );
+    await urls({ ids: [video], variant: "original" });
+    assert.deepEqual(s.signed[1], {
+        Bucket: "photos",
+        Key: config.root + "media/" + video,
+    });
+    for (const extra of [
+        { bucket: "sibling" },
+        { ids: ["../other"] },
+        { variant: "../../" },
+    ])
+        assert.equal((await urls({ ...request, ...extra })).status, 400);
+    const row = s.rows.get("MEDIA#" + id);
+    row.data.S = row.data.S.replace("personal", "personal2");
+    assert.equal((await urls(request)).status, 409);
+    assert.equal(s.signed.length, 2);
+});
+
+test("invalid requests, bad metadata and forged cursors fail before media access", async () => {
+    const s = library();
+    const cursor = Buffer.from("null").toString("base64url");
+    assert.equal((await s.call("media", { cursor })).status, 400);
+    assert.equal(s.queries.length, 0);
+    assert.equal((await s.call("media-urls", {}, null, "POST")).status, 400);
+    const body = { catalogId: "other", ids: [id], variant: "original" };
+    assert.equal((await s.call("media-urls", {}, body)).status, 409);
+    const row = s.rows.get("MEDIA#" + id);
+    row.data.S = row.data.S.replace("sample.heic", "/private/sample.heic");
+    assert.equal((await s.call("media/" + id)).status, 409);
+    row.data.S = "{";
+    assert.equal((await s.call("media/" + id)).status, 409);
+    assert.equal(s.signed.length, 0);
+});
+
+import { index, search } from "../static-website/manager-search.mjs";
+test("original calendar days, additive albums and missing decoders follow producer vectors", () => {
+    const media = f.media.map((item) => decode(wire(item), config));
+    for (const vector of f.cases.captureDays) {
+        const row = { ...media[vector.asset - 1], cloudTrashed: false };
+        if (vector.date) row.date = vector.date;
+        const { ids } = search(index([row]), {
+            from: vector.start,
+            to: vector.end,
+            sort: [["date", 1]],
+        });
+        assert.equal(ids.length === 1, vector.match);
+    }
+    const albums = [
+        ...media[0].albums,
+        { label: "Sea", key: "sea", copy: "10" },
+        { label: "Lake", key: "lake", copy: "0" },
+    ];
+    assert.deepEqual(albumUnion(albums), f.cases.albumUnion.expected);
+    for (const { asset, expected } of f.cases.absentDecoders) {
+        const row = decode(
+            wire({ ...f.media[asset - 1], thumbnails: expected }),
+            config,
+        );
+        for (const size of [320, 1280])
+            assert.equal(row.thumbnails[size].status, "error");
+    }
+});
+
+test("saved category vocabulary is scoped to its own prefix even after last use", async () => {
+    const s = library();
+    s.pages.push({ Items: [{ label: { S: "Travel" } }] });
+    const result = await s.call("categories");
+    assert.deepEqual(result.categories, ["Travel"]);
+    assert.equal(
+        s.queries[0].ExpressionAttributeValues[":prefix"].S,
+        "CATEGORY#",
+    );
+    assert.equal(
+        (await s.call("categories", { cursor: "MEDIA#" + id })).status,
+        400,
+    );
+});
+
+test("undo restores a missing capture date and its original provenance", async () => {
+    const s = library(),
+        target = "media/" + f.media[1].SK.slice(6);
+    const edit = await s.call(
+        target,
+        {},
+        {
+            operationId: "first",
+            revision: "r2",
+            patch: { date: "2026-12-18T01:00:00Z" },
+        },
+        "PATCH",
+    );
+    assert.equal(edit.media.dateOrigin, "manual");
+    const undo = await s.call(
+        target,
+        {},
+        {
+            operationId: "undo",
+            revision: edit.revision,
+            patch: { date: "0001-01-01T00:00:00Z", dateOrigin: "unknown" },
+        },
+        "PATCH",
+    );
+    assert.equal(undo.media.dateOrigin, "unknown");
+    assert.equal(undo.media.date, "0001-01-01T00:00:00Z");
+});

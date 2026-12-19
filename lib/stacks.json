@@ -1,13 +1,11 @@
 {
-    "dev-us": {
-        "description": "sample dev stack in us-east-1",
+    "prod-us": {
+        "description": "Photo Gallery website in us-east-1",
         "region": "us-east-1",
         "account": "{{AWS_ACCOUNT_NO}}",
         "corsOrigin": "*",
-        "domainName": "example.com",
-        "subdomainNames": [
-            "www"
-        ],
-        "isNakedDomainTarget": true
+        "domainName": "industrialcuriosity.com",
+        "subdomainNames": ["photos"],
+        "isNakedDomainTarget": false
     }
 }

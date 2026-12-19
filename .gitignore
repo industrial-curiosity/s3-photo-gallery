@@ -25,3 +25,6 @@ coverage/
 meta/
 
 test/*.js
+connector-*.key
+gallery.local.json
+.gallery-build/

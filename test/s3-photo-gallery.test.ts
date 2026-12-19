@@ -6,12 +6,18 @@ test("stack initialization requires an account and resolves it from the environm
     try {
         delete process.env.AWS_ACCOUNT_NO;
         expect(() => loadSensitiveJson("lib/stacks.json")).toThrow(
-            'Missing environment variable "AWS_ACCOUNT_NO"'
+            'Missing environment variable "AWS_ACCOUNT_NO"',
         );
 
         process.env.AWS_ACCOUNT_NO = "000000000000";
         const stacks = loadSensitiveJson("lib/stacks.json");
-        expect(stacks["dev-us"].account).toBe("000000000000");
+        expect(stacks["prod-us"].account).toBe("000000000000");
+        expect(stacks["prod-us"]).toMatchObject({
+            domainName: "industrialcuriosity.com",
+            subdomainNames: ["photos"],
+            isNakedDomainTarget: false,
+        });
+        expect(stacks["prod-us"].api).toBeUndefined();
     } finally {
         if (previous === undefined) delete process.env.AWS_ACCOUNT_NO;
         else process.env.AWS_ACCOUNT_NO = previous;

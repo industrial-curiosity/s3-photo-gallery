@@ -1,0 +1,135 @@
+# Operating a gallery
+
+**Self-host the entire application.** Use a reviewed checkout on an origin dedicated to this gallery. No publisher account or trust policy is required. The optional public PWA at photos.industrialcuriosity.com is a convenience for people who trust the publisher. Current or future code served there could access unlocked keys, cached media and private libraries. Installation does not change this risk.
+
+## Build locally
+
+Use Node 24 with npm, AWS CLI credentials for the intended owner profile and a CDK-bootstrapped target account and region for deployment. Build from the repository root. The browser wrapper uses an isolated synthetic library. Its first run needs Playwright Chromium installed.
+
+```sh
+npm ci
+npm run build
+npm test
+npm run test:stacks
+npx playwright install chromium
+npm run test:browser
+npm run benchmark
+```
+
+The stack test synthesizes all three topologies using synthetic settings. The benchmark measures local indexing and search only. Keep the generated .gallery-build directory private. Deploy only the intended asset sets through CDK.
+
+## Prepare the owner account
+
+Use photo-copy’s v2 setup for a separate private bucket and table in one region. Use separate credentials that deny legacy writers. The gallery never provisions or converts your catalog. See the [producer contract](gallery-v2.md) for schema and readiness checks. Media without verified previews displays a placeholder.
+
+## Discover and deploy a library API
+
+Use this path when the website is already hosted. Set `AWS_ACCOUNT_NO` in `.env` and activate the matching AWS profile. In photo-copy, connect the v2 catalog, then open **Storage setup → s3-photo-gallery API settings**. Use **Refresh gallery settings** if you changed libraries. Review **Allowed gallery website origin** and enter your trusted HTTPS origin, for example `https://photos.industrialcuriosity.com` if you accept the hosted-code risk. Copy **Full API configuration (JSON)**.
+
+Photo-copy provides every library setting needed for `gallery.local.json`. The JSON includes the bucket, table, prefix, library, **catalogId**, **generation** and allowed origins. Photo-copy reads the catalog identity and generation for you. The AWS region is visible in Storage setup and supplied separately from the JSON.
+
+```sh
+npm run discover:api-config
+```
+
+Choose a new stack name unique in your account and region (default `family`), enter that region and paste the entire JSON when prompted. Discovery runs locally without scanning AWS. It fills the empty verifier map, saves the API stack in the ignored `gallery.local.json` and writes the private key to `connector-*.key`. Move the key to secure storage outside the checkout. Anyone with this key can read and edit the library. Keep it out of configuration, command arguments, URLs and logs.
+
+For an existing configuration, skip discovery. Run the following and accept the default file or enter a path.
+
+```sh
+npm run deploy:api
+```
+
+To specify the file directly, use this equivalent command.
+
+```sh
+npm run deploy:api -- gallery.local.json
+```
+
+The wrapper builds, runs a template diff and requests CDK approval for changes. Review the account, region, stack name, permissions and origins before approving. It accepts one API-only stack per file and sets `GALLERY_CONFIG` only for its child processes. The command shows your connection details after deployment. [Connect the library](#connect-and-test). Do not append `/v2`.
+
+For another library, use a distinct stack name and a private path such as `npm run discover:api-config -- ../second-library.json`. Pass that same path to `deploy:api`. Discovery refuses to overwrite files. Custom filenames may be tracked by Git. For manual setup or rotation, `npm run key` prints the verifier map and saves a new key separately.
+
+## Configure stacks
+
+Set AWS_ACCOUNT_NO in .env using .env.template as a guide. With GALLERY_CONFIG unset, [lib/stacks.json](../lib/stacks.json) selects the publisher’s website only. Publishing requires access to the existing public Route 53 zone for industrialcuriosity.com. Check that photos is available and that your AWS profile matches the target account before deployment.
+
+```sh
+npm run deploy:website
+```
+
+The command builds the PWA, deploys S3PhotoGalleryStack-Cert-prod-us in us-east-1 for DNS-validated TLS and deploys S3PhotoGalleryStack-prod-us for hosting. It creates a private website bucket, CloudFront distribution and photos alias. Read SiteOrigin in the stack outputs. The root domain is excluded. No connector, API or photo storage is required to publish this site.
+
+For another managed domain use the same top-level domainName, subdomainNames and isNakedDomainTarget fields with your own zone and account. Set isNakedDomainTarget to true only when you intend to point the zone apex at this site. The template's legacy corsOrigin field does not grant gallery API access. API-only origins must be explicit.
+
+For a combined deployment with both a new site and API, use an ignored gallery.local.json shaped like this example. Substitute real non-secret settings and replace the entire verifiers object with the generated map. Each top-level name creates one stack. Use a different name and verifier for each library.
+
+```json
+{
+  "family": {
+    "account": "{{AWS_ACCOUNT_NO}}",
+    "region": "us-east-1",
+    "site": {},
+    "api": {
+      "bucket": "example-private-media",
+      "table": "example-gallery-v2",
+      "prefix": "photo-copy",
+      "library": "personal",
+      "catalogId": "replace-with-control-id",
+      "generation": "1",
+      "verifiers": { "replace-id": "replace-digest" }
+    }
+  }
+}
+```
+
+Omit api for a site alone. Omit site for API only and set api.origins to an array of exact HTTPS origins without trailing slashes. For instance, add https://photos.industrialcuriosity.com only after accepting the hosted-code risk. A combined deployment automatically includes its own origin. To reuse an existing certificate instead of automatic provisioning, specify site.domain, site.zoneName, site.zoneId and site.certificateArn for a matching us-east-1 certificate. Use either site or the top-level managed domain fields per stack. Verify DNS ownership and check for an existing record before creating the alias.
+
+```sh
+export GALLERY_CONFIG=gallery.local.json
+npx cdk synth
+npx cdk diff
+```
+
+Review the account, region, imported resource names, key digests, IAM boundaries, CORS origins and replacements. After explicit deployment approval use `npx cdk deploy S3PhotoGalleryStack-family` with the chosen profile. Record SiteOrigin and Endpoint outputs. Do not add /v2 to the endpoint. For API-only deployment use the exact preconfigured site origin.
+
+## Connect and test
+
+Already deployed? From the gallery repository root, with the same AWS profile active, run:
+
+```sh
+npm run connect:api
+```
+
+This reads `gallery.local.json`, checks the account and retrieves the deployed endpoint with the AWS CLI (`cloudformation:DescribeStacks`). It makes no deployment or key changes. For another configuration use `npm run connect:api -- other.json`. If you moved the key, supply its path as well, for example `npm run connect:api -- gallery.local.json ~/private/family.key`. The command checks the local key against the configuration's verifier. It cannot recover a deleted secret.
+
+Open the trusted website shown. In **Connect a library**, choose **Add a library**, use the suggested **Display name** or your own, and paste **API endpoint** exactly as printed. On macOS, return to the terminal and answer `y` to copy the key, paste it into **Connector key**, then clear the clipboard. Otherwise copy the full contents of the indicated file into **Connector key**. Choose **Open library**. You should see the library timeline.
+
+Merge a rule like the following into the existing media bucket CORS configuration, retaining other consumers. Replace the example origin with SiteOrigin. The owner API handles preflight. A browser may send Range when seeking video.
+
+```json
+{
+  "AllowedOrigins": ["https://photos.industrialcuriosity.com"],
+  "AllowedMethods": ["GET", "HEAD"],
+  "AllowedHeaders": ["Range"],
+  "ExposeHeaders": ["Accept-Ranges", "Content-Length", "Content-Range", "ETag"]
+}
+```
+
+Verify DNS, TLS, intended and denied origins and API authorization before connecting. Open the site, enter the display name, Endpoint and contents of the key file. Confirm the library opens and test one thumbnail, a playback seek and a reversible title edit. Confirm a second writer can read the edit and cannot silently overwrite it. Test a revoked key and a second library. Check the network panel for unexpected origins. Gallery Trash and migration Trash are independent.
+
+## On-device data and rotation
+
+Keys are session-only by default. Remembering a key encrypts it under a passphrase. Metadata and preview caches remain readable by other code on this origin. On shared devices turn off both persistence options. Offline library reopening requires a remembered encrypted key and cached metadata. Writes require connectivity. Use Lock before leaving the device. Forget removes the connector and local data across tabs. Complete pending batches before forgetting. A copied credential remains usable until revoked.
+
+### Key rotation
+
+If the private key is lost, generate a replacement with `npm run key`. Copy its printed verifier into the API configuration and remove the lost key’s verifier. Run `npm run deploy:api -- gallery.local.json` to apply the change. Keep the new private file secure.
+
+For planned rotation, generate another key, add its verifier alongside the old one, review and deploy the update, and connect with the new key. Remove the old verifier, deploy again and verify denial. Existing signed links may work for up to 15 minutes. If a device is lost, revoke immediately. Never reuse a key across libraries.
+
+## Costs and rollback
+
+Owners pay for S3 storage, reads and transfer, DynamoDB reads, transaction and index writes, API requests, Lambda, logging and website delivery. Budget separately for full original verification and backups. The first snapshot reads every metadata row. Receipt and change history grow with writes. Confirm regional charges before load tests.
+
+Release assets are published before the shell entry and release manifest. Keep old assets available. Rebuild a known compatible revision and publish it under a fresh build stamp to roll back. The app checks its own origin at most once every twelve hours and prompts before updating. For catalog rollback freeze both writers, preserve a backup, reconcile intervening writes and restore only a verified compatible binding. Removing the gallery stack leaves imported data intact. Review retained site storage, DNS and CORS separately.

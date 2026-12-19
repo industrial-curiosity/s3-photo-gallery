@@ -4,3 +4,8 @@
 # CDK asset staging directory
 .cdk.staging
 cdk.out
+
+.env
+connector-*.key
+gallery.local.json
+.gallery-build/

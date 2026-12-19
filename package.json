@@ -1,17 +1,25 @@
 {
   "name": "s3-photo-gallery",
   "version": "0.1.0",
+  "license": "MIT",
   "scripts": {
-    "build": "npm run lint && node tools/build-layers.js && echo 'build in progress...' && tsc",
+    "build": "npm run lint && tsc && node tools/build-gallery.mjs",
     "cdk": "cdk",
     "lint": "echo 'linting...' && eslint . --ignore-pattern .gitignore",
     "package-upgrade": "node tools/package-upgrade.js",
     "synth": "npm run build && echo 'performing cdk synthesis...' && cdk synth -v",
-    "test": "node --experimental-vm-modules node_modules/.bin/jest --coverage"
+    "test": "node --experimental-vm-modules node_modules/.bin/jest --coverage && node --test test/*.test.mjs",
+    "test:browser": "node tools/browser-check.mjs",
+    "key": "node tools/key.mjs",
+    "test:stacks": "node tools/check-stacks.mjs",
+    "benchmark": "node tools/benchmark.mjs",
+    "deploy:website": "npm run build && cdk deploy S3PhotoGalleryStack-Cert-prod-us S3PhotoGalleryStack-prod-us",
+    "discover:api-config": "node tools/gallery-api.mjs discover",
+    "deploy:api": "node tools/gallery-api.mjs deploy",
+    "connect:api": "node tools/gallery-api.mjs connect"
   },
   "dependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "26.6.12",
     "aws-cdk-lib": "^2.279.0",
     "constructs": "^10.8.1",
     "dotenv": "^18.0.10",
@@ -25,8 +33,16 @@
     "typescript": "~7.0.2"
   },
   "devDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-s3": "^3.1193.0",
+    "@aws-sdk/s3-request-presigner": "^3.1193.0",
     "@swc/core": "^1.16.31",
     "@swc/jest": "^0.2.39",
-    "@types/jest": "^30.0.0"
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.6.12",
+    "aws-cdk": "^2.1151.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3"
   }
 }
