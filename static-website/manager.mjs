@@ -3,7 +3,8 @@ import { linked, linkChanges } from "./manager-duplicates.mjs";
 import { get as readLocal, saveLinks } from "./storage.mjs";
 import { icon, mediaMenu } from "./manager-icons.mjs";
 import { ask, edit } from "./manager-editor.mjs";
-const selectionLimit = 640;
+import { manifestLimit, undoLimit } from "./actions.mjs";
+import { Selection } from "./selection.mjs";
 const sizes = { Large: 40, Medium: 160, Small: 640 };
 const fields = {
     date: "Capture date",
@@ -36,18 +37,28 @@ function options(select, entries, value, action) {
     select.onchange = () => action(select.value);
     return select;
 }
-function push(history, changes) {
+export function push(history, changes) {
     if (!changes.length) return;
     history.push(changes);
     while (
         history.length > 50 ||
-        history.reduce((n, list) => n + 2 * list.length, 0) > 1280
+        history.reduce((n, list) => n + 2 * list.length, 0) > 2 * undoLimit
     )
         history.shift();
 }
 export function mount(
     root,
-    { libraryId, duplicateKey, preview, original, save, current },
+    {
+        libraryId,
+        duplicateKey,
+        preview,
+        original,
+        save,
+        current,
+        namespace = libraryId,
+        persist,
+        acknowledge,
+    },
 ) {
     root.classList.add("mg");
     const key = "gallery.view." + libraryId;
@@ -57,17 +68,21 @@ export function mount(
         size: "Medium",
         start: 0,
     };
-    const selection = new Set();
+    const selection = new Selection();
+    const selectionKey = "gallery.selection." + libraryId;
+    let comparison,
+        indexed = false,
+        recovering = false,
+        interrupted,
+        replayToken;
     try {
-        const { selected, ...saved } =
-            JSON.parse(sessionStorage.getItem(key)) ?? {};
+        const saved = JSON.parse(sessionStorage.getItem(key)) ?? {};
+        delete saved.selected;
         Object.assign(view, saved);
-        if (
-            Array.isArray(selected) &&
-            selected.length <= selectionLimit &&
-            selected.every((id) => typeof id === "string")
-        )
-            for (const id of selected) selection.add(id);
+        selection.restore(
+            JSON.parse(sessionStorage.getItem(selectionKey)),
+            namespace,
+        );
     } catch {}
     if (!pageSizes.includes(view.fixed)) view.fixed = 0;
     root.innerHTML = `<div class="mg-tools"><input type="search" placeholder="Search photos and videos" aria-label="Search" name="q">
@@ -134,16 +149,31 @@ export function mount(
                 JSON.stringify({
                     ...view,
                     scroll: grid.scrollTop,
-                    selected: [...selection],
                 }),
             );
         } catch {}
+    }
+    function rememberSelection() {
+        try {
+            if (selection.size)
+                sessionStorage.setItem(
+                    selectionKey,
+                    JSON.stringify(selection.snapshot(namespace)),
+                );
+            else sessionStorage.removeItem(selectionKey);
+        } catch {
+            sessionStorage.removeItem(selectionKey);
+            notice.textContent =
+                "Selection only available until reload. Free device storage to save it.";
+        }
     }
     grid.onscroll = () => {
         view.scroll = grid.scrollTop;
         remember();
     };
     function query(reindex = false) {
+        indexed = false;
+        get(".mg-selection").inert = true;
         worker.postMessage({
             manual: linksChanged ? links : undefined,
             items: reindex ? [...records.values()] : undefined,
@@ -161,6 +191,8 @@ export function mount(
         }
         view.start = view.scroll = 0;
         selection.clear();
+        comparison = undefined;
+        rememberSelection();
         remember();
         query();
     }
@@ -268,6 +300,8 @@ export function mount(
     worker.onmessage = ({ data }) => {
         if (data.request !== request) return;
         if (loadingLinks && view.status === "duplicates") return;
+        indexed = complete;
+        historyButtons();
         ids = data.ids;
         labels = data.labels;
         view.album = data.album;
@@ -289,8 +323,13 @@ export function mount(
                 : "");
         if (complete) {
             const result = new Set(ids);
-            for (const id of selection)
-                if (!result.has(id)) selection.delete(id);
+            if (comparison && comparison.ids.some((id) => !result.has(id))) {
+                view.start = comparison.start;
+                view.scroll = 0;
+            }
+            comparison = undefined;
+            selection.reconcile(result);
+            rememberSelection();
         }
         draw(view.start, view.scroll);
     };
@@ -307,6 +346,17 @@ export function mount(
         );
         image.alt = item.title || item.name;
         image.controls = true;
+        const video = image.tagName === "VIDEO";
+        if (video) {
+            image.muted = true;
+            image.playsInline = true;
+        }
+        function play() {
+            if (!stopped)
+                image.play().catch(() => {
+                    /* Native Play remains available. */
+                });
+        }
         const failure = () => {
             if (!stopped)
                 container.textContent = large
@@ -320,13 +370,17 @@ export function mount(
             renewed = true;
             const position = image.currentTime;
             const playing = !image.paused;
+            const { muted, volume } = image;
             try {
                 const signed = await original(item);
                 if (!signed || stopped) return failure();
                 image.onloadedmetadata = () => {
+                    if (stopped) return;
+                    image.onloadedmetadata = null;
                     image.currentTime = position;
-                    if (playing)
-                        image.play().catch(() => (image.controls = true));
+                    image.muted = muted;
+                    image.volume = volume;
+                    if (playing) play();
                 };
                 image.src = signed;
             } catch {
@@ -346,8 +400,9 @@ export function mount(
                     if (url) URL.revokeObjectURL(url);
                     return;
                 }
-                image.src = source;
                 container.replaceChildren(image);
+                image.src = source;
+                if (video) play();
             } catch {
                 failure();
             }
@@ -366,7 +421,10 @@ export function mount(
         return () => {
             stopped = true;
             observer?.disconnect();
+            image.onerror = image.onloadedmetadata = null;
+            if (video) image.pause();
             image.removeAttribute("src");
+            if (video) image.load();
             if (url) URL.revokeObjectURL(url);
         };
     }
@@ -406,35 +464,50 @@ export function mount(
         const bar = get(".mg-selection");
         const here = ids.slice(view.start, view.start + releases.length);
         const all = here.length && here.every((id) => selection.has(id));
-        const items = [...selection]
-            .map((id) => records.get(id))
-            .filter(Boolean);
+        const selectedItems = () =>
+            selection
+                .ordered()
+                .map((id) => records.get(id))
+                .filter(Boolean);
         bar.replaceChildren(
             button(
                 all ? "Deselect page" : "Select page",
-                () => {
-                    for (const id of here) toggle(id, !all);
+                (event) => {
+                    event.currentTarget.blur();
+                    notice.textContent =
+                        selection.toggle(here, !all, view.start) ?? "";
                     syncSelection();
                 },
                 !here.length,
             ),
             selection.size + " selected",
         );
+        if (indexed && ids.length > releases.length && !selection.frozen)
+            bar.append(
+                button("Select all matching items (" + ids.length + ")", () => {
+                    selection.capture(ids, view.start);
+                    syncSelection();
+                }),
+            );
+        if (selection.frozen)
+            bar.append("New matches excluded. Clear to select again.");
+        if (selection.size > undoLimit)
+            bar.append("Edits cannot be undone and will clear Undo and Redo.");
         const clear = button("Clear selection", () => {
             selection.clear();
             syncSelection();
         });
         // Never send a subset while the worker is still restoring saved IDs.
-        if (
-            !complete &&
-            selection.size &&
-            (items.length !== selection.size ||
-                items.some((item) => !ids.includes(item.id)))
-        ) {
+        if (!indexed && selection.size) {
             bar.append("Waiting for selected items…", clear);
             return;
         }
-        if (items.length && view.status !== "trash") {
+        if (
+            selection.size &&
+            selection.size <= manifestLimit &&
+            view.status !== "trash"
+        ) {
+            const items = selectedItems();
             const selected = items.map((item) => item.id);
             const remove = linked(links, selected);
             const action = button(
@@ -453,45 +526,63 @@ export function mount(
                 : "Kept until you close this library";
             bar.append(action);
         }
-        if (items.length)
+        if (selection.size)
             bar.append(
                 button("Edit labels", () => {
+                    const items = selectedItems();
                     editor = edit(root, {
                         items,
                         bulk: true,
                         facets,
-                        commit,
-                        onSaved: (retry) =>
-                            deselect(
-                                items.filter((item) => !retry.has(item.id)),
-                            ),
+                        commit: (changes, output) =>
+                            commit(changes, output, undo, undefined, items),
+                        onUnchanged() {
+                            deselect(items);
+                            notice.textContent =
+                                "Unchanged " +
+                                items.length +
+                                " of " +
+                                items.length +
+                                ". No edits sent.";
+                        },
                     });
                 }),
                 button(
                     view.status === "trash"
                         ? "Restore selected"
                         : "Trash selected",
-                    () =>
-                        commit(
+                    () => {
+                        const items = selectedItems();
+                        return commit(
                             items.map((item) => ({
                                 item,
-                                patch: { cloudTrashed: !item.cloudTrashed },
+                                patch: {
+                                    cloudTrashed: view.status !== "trash",
+                                },
                             })),
-                        ),
+                            notice,
+                            undo,
+                            undefined,
+                            items,
+                        );
+                    },
                 ),
                 clear,
             );
     }
     function toggle(id, on, output = notice) {
-        if (!on) selection.delete(id);
-        else if (selection.size < selectionLimit) selection.add(id);
-        else output.textContent = "Select up to " + selectionLimit + " items.";
+        output.textContent = selection.toggle([id], on, view.start) ?? "";
     }
     function deselect(items) {
-        for (const { id } of items) selection.delete(id);
+        selection.toggle(
+            items.map((item) => item.id),
+            false,
+            view.start,
+        );
         syncSelection();
     }
     function syncSelection() {
+        rememberSelection();
         remember();
         for (const box of grid.querySelectorAll("input"))
             box.checked = selection.has(box.value);
@@ -641,22 +732,30 @@ export function mount(
             );
             const label = document.createElement("label");
             label.append("Per page ", perPage);
+            const previous = button(
+                "Previous",
+                () =>
+                    draw(
+                        start === last
+                            ? Math.floor((start - 1) / limit) * limit
+                            : start - limit,
+                    ),
+                !start,
+            );
+            previous.className = "mg-previous";
+            const next = button(
+                "Next",
+                () => draw(start + limit),
+                start === last,
+            );
+            next.className = "mg-next";
             nav.replaceChildren(
                 button("First", () => draw(0), !start),
-                button(
-                    "Previous",
-                    () =>
-                        draw(
-                            start === last
-                                ? Math.floor((start - 1) / limit) * limit
-                                : start - limit,
-                        ),
-                    !start,
-                ),
+                previous,
                 number,
                 "– " + Math.min(ids.length, start + limit),
                 range,
-                button("Next", () => draw(start + limit), start === last),
+                next,
                 button("Last", () => draw(last), start === last),
                 size,
                 label,
@@ -673,12 +772,16 @@ export function mount(
         forward = button("Redo", () => replay(redo, undo));
     footer.append(back, forward);
     function historyButtons() {
-        back.disabled = pending || !undo.length;
-        forward.disabled = pending || !redo.length;
+        for (const el of root.querySelectorAll(
+            ":scope > :is(.mg-selection,.mg-tools,.mg-grid,nav)",
+        ))
+            el.inert = pending || recovering || Boolean(interrupted);
+        back.disabled = pending || recovering || interrupted || !undo.length;
+        forward.disabled = pending || recovering || interrupted || !redo.length;
     }
     historyButtons();
     async function replay(source, target) {
-        if (pending || !source.length) return;
+        if (pending || recovering || interrupted || !source.length) return;
         const changes = source.at(-1);
         if (changes[0].peers) await changeLinks(changes, target, source);
         else await commit(changes, notice, target, source);
@@ -725,20 +828,112 @@ export function mount(
             historyButtons();
         }
     }
-    async function commit(changes, output = notice, target = undo, source) {
-        if (pending) return [];
+    function progressText(state) {
+        return (
+            "Processed " +
+            state.processed +
+            " of " +
+            state.total +
+            " · Saved " +
+            state.saved +
+            " · Unchanged " +
+            state.unchanged +
+            " · Failed " +
+            state.failed +
+            (state.rejected
+                ? " · Rejected " +
+                  state.rejected +
+                  " · Unattempted " +
+                  state.unattempted +
+                  ". Review refreshed items before retrying."
+                : "")
+        );
+    }
+    function track(state, output = notice) {
+        if (disposed) return;
+        output.textContent = progressText(state);
+        if (state.saved && state.total > undoLimit)
+            undo.length = redo.length = 0;
+    }
+    async function commit(
+        changes,
+        output = notice,
+        target = undo,
+        source,
+        submitted,
+    ) {
+        if (pending || recovering || interrupted || !changes.length) return [];
+        const total = submitted?.length ?? changes.length;
+        const oversized = total > undoLimit;
+        const batch = Boolean(submitted) || changes.length > 1;
+        const changed = new Set(changes.map((change) => change.item.id));
+        const unchanged =
+            submitted
+                ?.filter((item) => !changed.has(item.id))
+                .map((item) => item.id) ?? [];
+        const token = submitted ? selection.token : crypto.randomUUID();
+        const start = selection.anchor;
+        let result;
+        const options = batch
+            ? { token, unchanged, complete: (value) => (result = value) }
+            : {};
         pending = true;
         historyButtons();
-        const progress = (n) =>
-            (output.textContent =
-                "Saving " + n + " of " + changes.length + "…");
-        progress(0);
+        const progress = (n, state) => {
+            if (state) track(state, output);
+            else output.textContent = "Saving " + n + " of " + total + "…";
+        };
         try {
+            if (oversized || (batch && persist === false)) {
+                const action =
+                    "cloudTrashed" in changes[0].patch
+                        ? changes[0].patch.cloudTrashed
+                            ? "Trash"
+                            : "Restore"
+                        : "Edit labels";
+                const message =
+                    (oversized
+                        ? "This cannot be undone. The first saved change clears both Undo and Redo. "
+                        : "") +
+                    (persist === false
+                        ? "Caching is off. Closing this library loses recovery. Refresh before trying a new edit."
+                        : "");
+                const choice = await ask(
+                    root,
+                    action + " · " + total + " items",
+                    message,
+                    ["Cancel", action],
+                );
+                if (choice !== action || disposed) {
+                    output.textContent = "Changes canceled.";
+                    return [];
+                }
+            }
+            progress(0);
             let saved;
             try {
-                saved = await save(changes, progress);
+                saved = await save(changes, progress, options);
             } catch (error) {
-                if (error.status !== 409 || source || changes.length !== 1)
+                if (batch && error.recoverable) {
+                    interrupted = {
+                        changes,
+                        source,
+                        target,
+                        submitted,
+                        start,
+                        token,
+                    };
+                    replayToken = token;
+                    editor?.panel.close();
+                    notice.textContent =
+                        "Save interrupted. Reconnect to resume with the same operations.";
+                }
+                if (
+                    batch ||
+                    error.status !== 409 ||
+                    source ||
+                    changes.length !== 1
+                )
                     throw error;
                 const [{ item, patch }] = changes;
                 const latest = await current(item.id);
@@ -772,70 +967,149 @@ export function mount(
                 saved = await save(changes, progress);
             }
             if (disposed) return [];
-            const updates = new Map(saved.map((row) => [row.id, row]));
-            const inverse = [];
-            const failed = [];
-            for (const { item, patch } of changes) {
-                const row = updates.get(item.id);
-                if (!row) {
-                    failed.push(item);
-                    continue;
-                }
-                records.set(row.id, row);
-                if ("cloudTrashed" in patch) selection.delete(row.id);
-                const before = {};
-                for (const field of Object.keys(patch))
-                    before[field] =
-                        item[field] ??
-                        { rotation: 0, tags: [], cloudTrashed: false }[field] ??
-                        "";
-                if ("date" in before) before.dateOrigin = item.dateOrigin;
-                inverse.push({ item: row, patch: before });
-            }
-            if (saved.length) {
-                if (source) {
-                    source.pop();
-                    for (const row of saved) {
-                        const prior = source
-                            .flat()
-                            .findLast((change) => change.item?.id === row.id);
-                        if (prior) prior.item = row;
-                    }
-                } else redo.length = 0;
-                push(target, inverse);
-                channel.postMessage("changed");
-                view.scroll = grid.scrollTop;
-                reindex();
-            }
-            output.textContent =
-                "Saved " +
-                saved.length +
-                " of " +
-                changes.length +
-                (failed.length
-                    ? ". Retry remaining items: " +
-                      failed.map((item) => item.name).join(", ")
-                    : "");
-            notice.textContent = output.textContent;
-            if (failed.length && saved.length) editor?.panel.close();
+            applyResults(
+                { changes, source, target, submitted, start },
+                saved,
+                result,
+                output,
+            );
             return saved;
         } catch (error) {
-            output.textContent =
-                error.status === 409
-                    ? "Item changed. Review the latest version before retrying."
-                    : "Could not save. Check your connection and retry.";
+            if (error.recoverable) return [];
+            output.textContent = error.admission
+                ? "Could not record this edit. Check device storage and resume any pending work before retrying."
+                : error.status === 409
+                  ? "Item changed. Review the latest version before retrying."
+                  : "Could not save. Check your connection and retry.";
             return [];
         } finally {
             pending = false;
             historyButtons();
         }
     }
+    function applyResults(
+        { changes, source, target, submitted, start },
+        saved,
+        result,
+        output,
+    ) {
+        const updates = new Map(saved.map((row) => [row.id, row]));
+        const inverse = [],
+            failed = [];
+        const superseded = new Set(
+            result?.results
+                .filter(
+                    (r) =>
+                        r.revision &&
+                        r.media &&
+                        r.revision !== r.media.revision,
+                )
+                .map((r) => r.id),
+        );
+        const oversized = (submitted?.length ?? changes.length) > undoLimit;
+        for (const { item, patch } of changes) {
+            const row = updates.get(item.id);
+            if (!row) {
+                failed.push(item);
+                continue;
+            }
+            const old = records.get(row.id);
+            if (!old || BigInt(old.sequence) <= BigInt(row.sequence))
+                records.set(row.id, row);
+            if (oversized || superseded.has(row.id)) continue;
+            const before = {};
+            for (const field of Object.keys(patch))
+                before[field] =
+                    item[field] ??
+                    { rotation: 0, tags: [], cloudTrashed: false }[field] ??
+                    "";
+            if ("date" in before) before.dateOrigin = item.dateOrigin;
+            inverse.push({ item: row, patch: before });
+        }
+        if (submitted) {
+            if (saved.length)
+                comparison = { start, ids: saved.map((row) => row.id) };
+            const retry = new Set(failed.map((item) => item.id));
+            deselect(submitted.filter((item) => !retry.has(item.id)));
+        }
+        if (saved.length) {
+            if (oversized) undo.length = redo.length = 0;
+            else {
+                if (source) {
+                    if (source.at(-1) === changes) {
+                        source.pop();
+                        const remaining = changes.filter(
+                            (change) => !updates.has(change.item.id),
+                        );
+                        if (remaining.length) source.push(remaining);
+                        const latest = new Map();
+                        for (const list of source)
+                            for (const change of list)
+                                if (change.item)
+                                    latest.set(change.item.id, change);
+                        for (const { item } of inverse) {
+                            const prior = latest.get(item.id);
+                            if (prior) prior.item = item;
+                        }
+                    }
+                } else redo.length = 0;
+                push(target, inverse);
+            }
+            channel.postMessage("changed");
+            view.scroll = grid.scrollTop;
+            reindex();
+        }
+        output.textContent =
+            "Saved " +
+            saved.length +
+            " of " +
+            (submitted?.length ?? changes.length) +
+            (result ? ". " + progressText(result.summary) : "") +
+            (failed.length
+                ? ". Retry remaining items: " +
+                  failed
+                      .slice(0, 3)
+                      .map((item) => item.name)
+                      .join(", ") +
+                  (failed.length > 3 ? "…" : "")
+                : "");
+        notice.textContent = output.textContent;
+        if (failed.length && (saved.length || result)) editor?.panel.close();
+        if (result)
+            acknowledge(result.summary).catch(() => {
+                if (!disposed)
+                    notice.textContent +=
+                        " Reopen to finish clearing local recovery data.";
+            });
+    }
     function keyboard(e) {
         if (
-            e.target.matches("input,textarea,[contenteditable]") ||
-            root.querySelector("dialog[open]")
+            e.defaultPrevented ||
+            e.isComposing ||
+            pending ||
+            recovering ||
+            interrupted ||
+            e.target.closest(
+                "input,textarea,select,[contenteditable],summary,.mg-menu",
+            ) ||
+            document.querySelector("dialog[open],.mg-menu[open]")
         )
             return;
+        if (
+            !e.altKey &&
+            !e.shiftKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            ["ArrowLeft", "ArrowRight"].includes(e.key)
+        ) {
+            const control = get(
+                e.key === "ArrowLeft" ? ".mg-previous" : ".mg-next",
+            );
+            if (control) {
+                e.preventDefault();
+                control.click();
+            }
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
             e.preventDefault();
             (e.shiftKey ? forward : back).click();
@@ -843,6 +1117,49 @@ export function mount(
     }
     document.addEventListener("keydown", keyboard);
     return {
+        async recover(resume) {
+            recovering = true;
+            historyButtons();
+            try {
+                let delivered = false;
+                const result = await resume(
+                    replayToken ?? selection.token,
+                    (_, state) => {
+                        delivered = state.saved > 0;
+                        track(state);
+                    },
+                );
+                if (disposed) return;
+                if (!result) {
+                    if (delivered) {
+                        undo.length = redo.length = 0;
+                        channel.postMessage("changed");
+                    }
+                    return delivered;
+                }
+                if (interrupted && interrupted.token === result.summary.token) {
+                    applyResults(interrupted, result.saved, result, notice);
+                } else if (result.summary.token === selection.token) {
+                    comparison = {
+                        start: selection.anchor,
+                        ids: result.saved.map((row) => row.id),
+                    };
+                    selection.toggle(
+                        [...result.unchanged, ...comparison.ids],
+                        false,
+                        view.start,
+                    );
+                    rememberSelection();
+                    track(result.summary);
+                    await acknowledge(result.summary);
+                }
+                interrupted = replayToken = undefined;
+                return true;
+            } finally {
+                recovering = false;
+                if (!disposed) historyButtons();
+            }
+        },
         update(items, ready, suggestions = []) {
             if (disposed) return;
             for (const value of suggestions) categories.add(value);
@@ -850,7 +1167,11 @@ export function mount(
             complete = ready;
             reindex();
         },
-        busy: () => pending || Boolean(editor?.panel.open && editor.dirty()),
+        working: () => pending || recovering || Boolean(interrupted),
+        busy: () =>
+            pending ||
+            recovering ||
+            Boolean(editor?.panel.open && editor.dirty()),
         destroy() {
             disposed = true;
             worker.terminate();

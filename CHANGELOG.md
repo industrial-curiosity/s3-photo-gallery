@@ -1,5 +1,13 @@
 # Changelog
 
+## [Library storage and gallery review] - 2026-12-19
+
+### Added
+
+- See measured library storage, original and thumbnail subtotals, estimated changes and measurement age on supported owner APIs. Deploy the [owner API update](docs/operations.md#library-storage) before publishing the site to enable storage reporting.
+- Navigate with arrows and select in fullscreen with Space. Videos start muted when opened, which can increase transfer costs.
+- Select all filtered matches, exclude pages and resume interrupted bulk edits. Changes through 1,280 selected items support grouped Undo. Larger edits require confirmation and clear history on first success.
+
 ## [Self-hosted gallery] - 2026-12-19
 
 ### Added

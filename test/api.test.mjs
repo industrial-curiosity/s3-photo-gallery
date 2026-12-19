@@ -86,6 +86,20 @@ function library() {
                         })),
                     },
                 };
+            case "PutItemCommand": {
+                const item = input.Item;
+                const previous = rows.get(item.SK.S);
+                const expected = input.ExpressionAttributeValues;
+                if (
+                    previous?.version.N !== expected?.[":v"].N ||
+                    previous?.lease?.S !== expected?.[":lease"]?.S
+                )
+                    throw Object.assign(Error(), {
+                        name: "ConditionalCheckFailedException",
+                    });
+                rows.set(item.SK.S, item);
+                return {};
+            }
             case "GetItemCommand":
                 return { Item: rows.get(input.Key.SK.S) };
             case "QueryCommand":
@@ -126,10 +140,16 @@ function library() {
                 throw new Error("Unexpected command");
         }
     }
-    const handle = createHandler(env, send, async (input) => {
-        state.signed.push(input);
-        return "signed";
-    });
+    const handle = createHandler(
+        env,
+        send,
+        async (input) => {
+            state.signed.push(input);
+            return "signed";
+        },
+        (input, signal) => state.list(input, signal),
+        () => state.time ?? Date.now(),
+    );
     state.call = async (
         path,
         query = {},
@@ -384,6 +404,18 @@ test("640-item preflight, interrupted delivery, contention and durable replay af
     }
     assert.equal(s.commits.length, 641);
     assert.equal(s.rows.get("CONTROL").sequence.N, "646");
+    const tail = {
+        batchId: "tail",
+        items: [{ ...items[0], operationId: "tail-op" }],
+        offset: 0,
+    };
+    assert.equal((await s.call("batches", {}, tail)).status, 409);
+    assert.equal(s.rows.get("CONTROL").sequence.N, "646");
+    tail.items[0].revision = "producer";
+    const committed = await s.call("batches", {}, tail);
+    assert.equal(committed.offset, null);
+    assert.equal((await s.call("batches", {}, tail)).results[0].replayed, true);
+    assert.equal(s.rows.get("CONTROL").sequence.N, "647");
     items[0].patch.title = "Changed";
     assert.equal((await send()).status, 409);
 });
@@ -505,12 +537,19 @@ test("undo restores a missing capture date and its original provenance", async (
 
 test("interrupted conversion and rollback deny edits and signing until the pinned v2 catalog returns", async () => {
     const s = library();
-    const read = () => s.call("media-urls", {}, { ids: [id], variant: "original" });
-    const edit = () => s.call("media/" + id, {}, {
-        revision: "r1",
-        operationId: "after-interruption",
-        patch: { title: "Recovered" },
-    }, "PATCH");
+    const read = () =>
+        s.call("media-urls", {}, { ids: [id], variant: "original" });
+    const edit = () =>
+        s.call(
+            "media/" + id,
+            {},
+            {
+                revision: "r1",
+                operationId: "after-interruption",
+                patch: { title: "Recovered" },
+            },
+            "PATCH",
+        );
     const before = structuredClone(s.rows.get("MEDIA#" + id));
     for (const control of [
         { state: "building" },
@@ -529,4 +568,137 @@ test("interrupted conversion and rollback deny edits and signing until the pinne
     assert.equal((await edit()).media.title, "Recovered");
     assert.equal(s.commits.length, 1);
     assert.equal(s.signed[0].Key, config.root + "media/" + id);
+});
+
+const pin = { catalogId: env.CATALOG_ID, generation: "1" };
+const usagePath = "storage-usage";
+test("storage listing is bound, shared, resumable and independent of catalog rows", async () => {
+    const api = library();
+    api.time = Date.UTC(2026, 11, 19);
+    const before = structuredClone(api.rows);
+    let pages = 0;
+    api.list = async (
+        { Bucket, Prefix, MaxKeys, ContinuationToken },
+        signal,
+    ) => {
+        assert.equal(Bucket, "photos");
+        assert.equal(MaxKeys, 1000);
+        assert(!signal.aborted);
+        const media = pages < 50;
+        assert.equal(
+            Prefix,
+            config.root + (media ? "media/" : "thumbnails/v1/"),
+        );
+        const index = media ? pages : pages - 50;
+        assert.equal(ContinuationToken, index ? String(index) : undefined);
+        pages++;
+        const more = pages !== 50 && pages !== 150;
+        return {
+            Contents: Array.from({ length: 1000 }, (_, i) => ({
+                Key: Prefix + i,
+                Size: media ? 200 : 10,
+            })),
+            IsTruncated: more,
+            NextContinuationToken: more ? String(index + 1) : undefined,
+        };
+    };
+    assert((await api.call("library")).capabilities.includes(usagePath));
+    for (const extra of [
+        { prefix: "x" },
+        { bucket: "other" },
+        { force: true },
+        { token: "next" },
+        { totals: 0 },
+    ])
+        assert.equal(
+            (await api.call(usagePath, {}, { ...pin, ...extra })).status,
+            400,
+        );
+    assert.equal((await api.call(usagePath, {}, {})).status, 400);
+    assert.equal(
+        (await api.call(usagePath, {}, { ...pin, generation: "2" })).status,
+        409,
+    );
+    assert.equal((await api.call(usagePath)).result, null);
+    assert.equal(pages, 0);
+    const post = () => api.call(usagePath, {}, pin);
+    const contenders = await Promise.all([post(), post()]);
+    assert(contenders.every((r) => r.result === null));
+    assert.equal(pages, 10);
+    for (let i = 1; i < 14; i++) assert.equal((await post()).result, null);
+    const done = await post();
+    assert.equal(pages, 150);
+    assert.deepEqual(done.result.originals, {
+        bytes: "10000000",
+        count: "50000",
+    });
+    assert.deepEqual(done.result.thumbnails, {
+        bytes: "1000000",
+        count: "100000",
+    });
+    assert(!JSON.stringify(done).includes(config.root));
+    assert.deepEqual((await post()).result, done.result);
+    assert.equal(pages, 150);
+    const summary = [...api.rows.keys()].filter((k) =>
+        k.startsWith("STORAGE#v1#"),
+    );
+    assert.equal(summary.length, 1);
+    api.rows.delete(summary[0]);
+    assert.deepEqual(api.rows, before);
+    assert.equal(api.commits.length, 0);
+});
+
+test("expired leases cannot publish over a new winner and errors preserve completed totals", async () => {
+    const api = library();
+    api.time = Date.UTC(2026, 0, 1);
+    const post = () => api.call(usagePath, {}, pin);
+    const empty = () => ({ IsTruncated: false });
+    let release, started;
+    const ready = new Promise((resolve) => (started = resolve));
+    api.list = async () =>
+        new Promise((resolve) => {
+            release = resolve;
+            started();
+        });
+    const stale = post();
+    await ready;
+    api.time += 35001;
+    api.list = empty;
+    const done = await post();
+    assert.equal(done.result.originals.bytes, "0");
+    release({
+        IsTruncated: false,
+        Contents: [{ Key: config.root + "media/a", Size: 300 }],
+    });
+    assert.deepEqual((await stale).result, done.result);
+    api.time += 900000;
+    for (const [i, list] of [
+        () => {
+            throw Error("AccessDenied");
+        },
+        () => ({
+            IsTruncated: false,
+            Contents: [{ Key: "other/media/a", Size: 10 }],
+        }),
+        () => ({
+            IsTruncated: false,
+            Contents: [{ Key: config.root + "media/a", Size: -1 }],
+        }),
+        () => ({ IsTruncated: true }),
+        () => ({ IsTruncated: true, NextContinuationToken: "same" }),
+    ].entries()) {
+        api.list = list;
+        const error = await post();
+        assert.equal(error.retryMs, Math.min(900000, 60000 * 2 ** i));
+        assert.deepEqual(error.result, done.result);
+        assert.equal((await post()).retryMs, error.retryMs);
+        api.time += error.retryMs;
+    }
+    api.list = () => {
+        api.rows.get("CONTROL").generation.N = "2";
+        return empty();
+    };
+    assert.equal((await post()).status, 409);
+    api.rows.get("CONTROL").generation.N = "1";
+    assert.deepEqual((await api.call(usagePath)).result, done.result);
 });

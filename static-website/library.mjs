@@ -1,3 +1,4 @@
+import { delivery } from "./actions.mjs";
 import { get, put, range, transaction } from "./storage.mjs";
 
 export function client(endpoint, key, signal, pin) {
@@ -35,7 +36,10 @@ export function client(endpoint, key, signal, pin) {
                 (result.catalogId !== pin.catalogId ||
                     result.generation !== pin.generation))
         )
-            throw Error("Library identity changed. Reconnect before using it.");
+            throw Object.assign(
+                Error("Library identity changed. Reconnect before using it."),
+                { identity: true },
+            );
         return result;
     };
 }
@@ -75,7 +79,7 @@ export function library(config, request, signal, notice) {
         merge(items);
         position = next;
     }
-    async function sync(display) {
+    async function sync(display, observe = () => {}) {
         if (syncing) return;
         syncing = true;
         try {
@@ -170,9 +174,11 @@ export function library(config, request, signal, notice) {
                 if (!page.cursor) break;
             } while (true);
             complete = true;
+            observe(records, position.after);
             if (dirty) display([...records.values()], true, suggestions);
         } catch (err) {
             if (err.status === 409) {
+                observe(null);
                 position = null;
                 records.clear();
                 complete = false;
@@ -235,6 +241,7 @@ export function library(config, request, signal, notice) {
     async function mutate(path, body, method = "POST") {
         for (let attempt = 0; ; attempt++) {
             try {
+                active();
                 return await request(path, body, method);
             } catch (error) {
                 active();
@@ -250,21 +257,20 @@ export function library(config, request, signal, notice) {
             }
         }
     }
-    async function save(changes, progress) {
+    const actions = delivery(config, namespace, signal, mutate, cacheSaved);
+    async function save(changes, progress = () => {}, options = {}) {
         if (!navigator.onLine) throw Error("Reconnect before saving.");
-        const items = changes.map(({ item, patch }) => ({
-            id: item.id,
-            revision: item.revision,
-            operationId: crypto.randomUUID(),
-            patch,
-        }));
-        if (items.length === 1) {
-            const { id, ...edit } = items[0];
+        if (!changes.length) return [];
+        if (changes.length === 1 && !options.token) {
+            if (await actions.read())
+                throw Error("Resume the previous action first.");
+            const [{ item, patch }] = changes;
+            const { id, revision } = item;
+            const edit = { revision, patch, operationId: crypto.randomUUID() };
             const base = Object.fromEntries(
-                Object.keys(edit.patch).map((k) => [k, changes[0].item[k]]),
+                Object.keys(edit.patch).map((k) => [k, item[k]]),
             );
-            if ("date" in edit.patch)
-                base.dateOrigin = changes[0].item.dateOrigin;
+            if ("date" in edit.patch) base.dateOrigin = item.dateOrigin;
             const { media } = await mutate(
                 "media/" + id,
                 { ...edit, base, catalogId, generation },
@@ -273,29 +279,53 @@ export function library(config, request, signal, notice) {
             await cacheSaved([media]);
             return [media];
         }
-        const batch = {
-            batchId: crypto.randomUUID(),
-            items,
-            offset: 0,
-            catalogId,
-            generation,
-        };
-        if (persist ? await get(pending) : pendingMemory)
-            throw Error("Resume the previous batch first.");
-        await remember(batch);
+        let action;
         try {
-            return await send(batch, progress);
-        } catch (e) {
-            if ([400, 409].includes(e.status)) await remember(null);
-            throw e;
+            if (persist ? await get(pending) : pendingMemory)
+                throw Error("Resume the previous batch first.");
+            action = await actions.admit(changes, {
+                token: crypto.randomUUID(),
+                ...options,
+            });
+        } catch (error) {
+            active();
+            throw Object.assign(error ?? Error("Admission failed."), {
+                admission: true,
+            });
         }
+        let result;
+        try {
+            result = await actions.run(action, progress, options.unchanged);
+        } catch (error) {
+            active();
+            throw Object.assign(error ?? Error("Checkpoint interrupted."), {
+                recoverable: true,
+            });
+        }
+        if (!result) throw Error("Refresh to reconcile the completed action.");
+        if (options.complete) options.complete(result);
+        else await actions.acknowledge(result.summary);
+        return result.saved;
     }
-    async function resume() {
+    async function resume(token, progress = () => {}) {
         const batch = persist ? await get(pending) : pendingMemory;
         if (batch) {
             await send(batch);
             notice("Resumed the previous batch.");
         }
+        const action = await actions.read();
+        if (action) {
+            const result = await actions.run(action, progress, []);
+            if (action.token === token) return result;
+        }
+        const result = await actions.finish(token);
+        if (result) {
+            result.saved = result.results
+                .filter((row) => !row.error)
+                .map((row) => row.media);
+            await cacheSaved(result.saved);
+        }
+        return result;
     }
     const exclusive = (fn) =>
         navigator.locks ? navigator.locks.request(pending, fn) : fn();
@@ -303,7 +333,10 @@ export function library(config, request, signal, notice) {
         sync,
         current,
         save: (...args) => exclusive(() => save(...args)),
-        resume: () => exclusive(resume),
+        resume: (...args) => exclusive(() => resume(...args)),
+        acknowledge: actions.acknowledge,
+        namespace,
+        persist,
         libraryId: id,
         duplicateKey: persist ? namespace + "duplicates" : undefined,
         ...previews(request, namespace, signal, persist),

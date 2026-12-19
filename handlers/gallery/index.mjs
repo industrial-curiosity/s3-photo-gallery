@@ -11,6 +11,7 @@ import {
     validId,
 } from "./catalog.mjs";
 import { control, get, many, page, validate, categories } from "./read.mjs";
+import { usage, listPage, capability } from "./usage.mjs";
 import { batch, patchMedia } from "./write.mjs";
 
 const db = new DynamoDBClient({});
@@ -72,6 +73,7 @@ async function route(c, event, sequence) {
         const listing = /^\/v2\/(media|snapshot|changes)$/.exec(path);
         if (listing) return page(c, listing[1], query, sequence);
         fields(query, []);
+        if (path === "/v2/" + capability) return usage(c, false);
         if (path === "/v2/library")
             return {
                 schemaVersion: 2,
@@ -82,6 +84,7 @@ async function route(c, event, sequence) {
                     "edit",
                     "batches",
                     "media-urls",
+                    capability,
                 ],
             };
         if (match)
@@ -97,6 +100,11 @@ async function route(c, event, sequence) {
         ...body
     } = input;
     compatible(catalogId === c.catalogId && generation === c.generation);
+    if (method === "POST" && path === "/v2/" + capability) {
+        fields(body, []);
+        requireInput(input.catalogId && input.generation);
+        return usage(c, true);
+    }
     if (method === "PATCH" && match) return patchMedia(c, match[1], body);
     if (method === "POST" && path === "/v2/batches") return batch(c, body);
     if (method === "POST" && path === "/v2/media-urls")
@@ -104,7 +112,13 @@ async function route(c, event, sequence) {
     throw new GalleryError(400, "Check the gallery route and method.");
 }
 
-export function createHandler(env, send, signRead) {
+export function createHandler(
+    env,
+    send,
+    signRead,
+    list = listPage,
+    now = Date.now,
+) {
     const {
         LIBRARY: library,
         CATALOG_ID: catalogId,
@@ -120,6 +134,8 @@ export function createHandler(env, send, signRead) {
         root: [env.PREFIX, library].filter(Boolean).join("/") + "/",
         send,
         sign: signRead,
+        list,
+        now,
     };
     return async (event) => {
         try {

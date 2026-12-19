@@ -191,6 +191,7 @@ export function bulkChanges(items, start, entered, removed) {
         for (const tag of original) {
             if (start.partial.has(tag) && !removed.has(tag)) tags.add(tag);
         }
+        for (const tag of tags) check(tag, 80, "Tag");
         if (tags.size > maxTags)
             throw Error(
                 (item.title || item.name) +
@@ -274,7 +275,7 @@ export function edit(
         bulk = false,
         selected,
         selectItem,
-        onSaved,
+        onUnchanged,
     },
 ) {
     let item = items[0];
@@ -282,7 +283,7 @@ export function edit(
         root,
         bulk ? "Edit labels on " + items.length + " selected items" : item.name,
         `
- ${bulk ? "<p>Tags in the field apply to every selected item. Delete a shared tag to remove it from all items.</p>" : '<section class="mg-stage"><button aria-label="Previous item">‹</button><div class="mg-frame"><div class="mg-media"></div><button class="mg-expand"></button></div><button aria-label="Next item">›</button></section><div class="mg-original"><button>Open original</button><label><input type="checkbox"> Select item</label></div>'}
+ ${bulk ? "<p>Tags in the field apply to every selected item. Delete a shared tag to remove it from all items.</p>" : '<section class="mg-stage"><button aria-label="Previous item">‹</button><div class="mg-frame"><div class="mg-media"></div><label class="mg-full-select"><input type="checkbox"> Select in fullscreen</label><button class="mg-expand"></button></div><button aria-label="Next item">›</button></section><div class="mg-original"><button>Open original</button><label><input type="checkbox"> Select item</label></div>'}
  <form>
  ${bulk ? "" : '<label>Title<input name="title"></label><label>Description<textarea name="description" rows="3"></textarea></label><button type="button">Edit date</button><label hidden>Capture date and offset<input name="date" placeholder="2025-12-31T12:00:00+02:00"></label>'}
  <label>Category<input name="category" autocomplete="off"></label>
@@ -328,21 +329,16 @@ export function edit(
     let pending = false;
     async function apply(changes) {
         pending = true;
-        panel.inert = true;
+        form.inert = true;
         output.textContent = "Saving…";
         try {
             const saved = await commit(changes, output);
-            if (bulk && saved.length) {
-                const retry = new Set(changes.map(({ item }) => item.id));
-                for (const row of saved) retry.delete(row.id);
-                onSaved(retry);
-            }
             if (saved.length !== changes.length) return false;
             item = saved[0];
             return true;
         } finally {
             pending = false;
-            panel.inert = false;
+            form.inert = false;
         }
     }
     async function save() {
@@ -357,7 +353,7 @@ export function edit(
             if (bulk) {
                 const changes = bulkChanges(items, start, patch, removed);
                 if (changes.length) return await apply(changes);
-                onSaved(new Set());
+                onUnchanged();
                 return true;
             }
             patch.title =
@@ -423,11 +419,16 @@ export function edit(
     };
     if (!bulk) {
         const check = panel.querySelector(".mg-original input");
-        check.checked = selected;
-        check.onchange = () => {
-            check.checked = selectItem(check.checked, output);
-            check.blur();
-        };
+        const fullscreenCheck = panel.querySelector(".mg-full-select input");
+        function select(on) {
+            check.checked = fullscreenCheck.checked = selectItem(on, output);
+        }
+        check.checked = fullscreenCheck.checked = selected;
+        for (const box of [check, fullscreenCheck])
+            box.onchange = () => {
+                select(box.checked);
+                box.blur();
+            };
         const dateButton = form.querySelector("button");
         dateButton.onclick = () => {
             const input = field("date");
@@ -462,6 +463,7 @@ export function edit(
         expand.before(menu);
         function expandView() {
             panel.classList.toggle("mg-full", full);
+            if (full) fullscreenCheck.focus({ preventScroll: true });
             icon(expand, full ? "Exit fullscreen" : "View fullscreen");
         }
         expand.onclick = () => {
@@ -481,16 +483,51 @@ export function edit(
                     open(full);
                 });
         }
-        panel.onkeydown = (e) => {
-            if (
-                e.target.matches(
-                    "input,textarea,select,video,[contenteditable]",
+        let suppressSpace = false;
+        // Capture before native video controls handle Space on either edge.
+        panel.addEventListener(
+            "keydown",
+            (e) => {
+                if (
+                    e.defaultPrevented ||
+                    e.isComposing ||
+                    pending ||
+                    e.altKey ||
+                    e.ctrlKey ||
+                    e.metaKey ||
+                    e.shiftKey ||
+                    panel.querySelector("details[open]") ||
+                    e.target.closest(
+                        "textarea,select,[contenteditable],summary,.mg-menu,input:not([type=checkbox])",
+                    )
                 )
-            )
-                return;
-            if (e.key === "ArrowLeft") stage.firstChild.click();
-            if (e.key === "ArrowRight") stage.lastChild.click();
-        };
+                    return;
+                if (full && e.code === "Space" && !e.target.closest("button")) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    suppressSpace = true;
+                    if (!e.repeat) select(!check.checked);
+                } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                    e.preventDefault();
+                    (e.key === "ArrowLeft"
+                        ? stage.firstChild
+                        : stage.lastChild
+                    ).click();
+                }
+            },
+            true,
+        );
+        panel.addEventListener(
+            "keyup",
+            (e) => {
+                if (e.code === "Space" && suppressSpace) {
+                    suppressSpace = false;
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            },
+            true,
+        );
         panel.querySelector(".mg-original button").onclick = async () => {
             try {
                 const url = await media.original(item);

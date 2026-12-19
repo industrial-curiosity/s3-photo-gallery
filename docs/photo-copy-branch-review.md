@@ -2,6 +2,10 @@
 
 Reviewed all 74 commit subjects and file changes from origin/main 0d91f2a (also therightstuff/main and the merge base) through google-photos-import-fixes-and-ui 8dbb29c. The checkout has no local main. This is a behavioral synthesis using the final LOCAL_LIBRARY.md, internal/catalog Go handlers, web/app.js, index.html and regression test names. No runtime UI comparison was performed. Each commit appears once below. Later decisions supersede intermediate behavior.
 
+## Gallery follow-up through 71bb4e7
+
+The gallery adopts muted inline autoplay, adjacent editor controls, arrow navigation, fullscreen Space, selection anchors and frozen filtered results. Ordinary selection and duplicate actions retain their 640-item ceiling. The owner API accepts sequential manifests with recovery and reports progress after each response. Larger selections increase API and receipt costs. The gallery excludes migration controls, producer activity, import and readiness. See [review and recovery](operations.md#review-and-edit-media).
+
 ## Gallery acceptance cases
 
 | Commits | Preserve or adapt |
@@ -43,7 +47,7 @@ The commits establish the observed behaviors. The intended scope of the followin
 
 * **R1 — Sources and approval.** Trash is independent in each application. Verify all four local and cloud combinations survive migration, refresh and Restore. Confirm pseudonymous source aliases and local-only migration approval. Never infer approval from a gallery edit.
 * **R2 — Position boundary.** LOCAL_LIBRARY.md reserves the final start for Last. Recommend allowing typed positions through count minus page size plus one, including the final full page. Confirm if the distinction is deliberate.
-* **R3 — History.** Use idempotent batches with resumable per-item outcomes. Recommend a single conditional undo for successes, tab-local history and cross-tab invalidation. Confirm whether undo should be shared across tabs.
+* **R3 — History.** Use idempotent batches with resumable per-item outcomes. The gallery groups confirmed successes up to 1,280 submitted items, keeps history tab-local with cross-tab invalidation and clears history on the first confirmed mutation above that limit.
 * **R4 — Date semantics.** The local filter formats the stored calendar date while the date editor serializes changed instants in UTC. Confirm whether travel photos must stay on the original local day across time zones. Preserve original offsets until decided. Consider a separate capture-day key if required.
 * **R5 — Manipulation boundary.** The branch edits metadata, rotates non-destructively and trashes reversibly. Is any additional byte-level manipulation intended? Crop, transcode, permanent delete and overwriting originals have no equivalent in the reviewed manager.
 * **R6 — Device storage.** Fully self-hosting is recommended. Public PWA use is opt-in with risk acknowledgement. Confirm encrypted key persistence and default thumbnail caching on personal devices.

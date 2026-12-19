@@ -150,6 +150,7 @@ try {
     for (const width of [1280, 390]) {
         const context = await browser.newContext({
             viewport: { width, height: 850 },
+            hasTouch: width === 390,
         });
         await markTest(context);
         const page = await context.newPage();
@@ -189,6 +190,10 @@ try {
             thumbnails: { 320: { status: "ready", recipe: 1, sha256 } },
         };
         let libraryFailure;
+        let usageRequests = 0,
+            advances = 0,
+            measurement;
+        let oldApi = false;
         let downloads = 0,
             originals = 0;
         const session = await context.newCDPSession(page);
@@ -223,6 +228,41 @@ try {
                     status: libraryFailure === "auth" ? 401 : 200,
                     json: { ...info, generation: "changed" },
                     headers: { "Access-Control-Allow-Origin": base },
+                });
+            }
+            const respond = (json) =>
+                route.fulfill({
+                    json: { ...info, ...json },
+                    headers: { "Access-Control-Allow-Origin": base },
+                });
+            if (path.endsWith("/library"))
+                return respond({
+                    capabilities: oldApi ? [] : ["storage-usage"],
+                });
+            if (path.endsWith("/storage-usage")) {
+                usageRequests++;
+                if (req.method() === "POST") {
+                    advances++;
+                    measurement = {
+                        completedAt: new Date().toISOString(),
+                        sequence: "1",
+                        originals: { bytes: "900000000", count: "1" },
+                        thumbnails: { bytes: "100000000", count: "2" },
+                    };
+                }
+                return respond({
+                    state: measurement ? "fresh" : "missing",
+                    serverTime: Date.now(),
+                    result: measurement,
+                    retryMs: 0,
+                });
+            }
+            if (path.endsWith("/batches")) {
+                const { items } = req.postDataJSON();
+                Object.assign(item, items[0].patch);
+                return respond({
+                    results: [{ id: item.id, media: item }],
+                    offset: null,
                 });
             }
             if (req.method() === "PATCH") {
@@ -346,6 +386,28 @@ try {
                 .textContent.startsWith("1 matches"),
         );
         assert.equal(originals, 0);
+        await page.waitForSelector('#usage button:text-is("1 GB")');
+        if (width === 390) await page.tap("#usage button");
+        else await page.focus("#usage button");
+        await page.waitForSelector('#usage-detail:text("900 MB")');
+        assert.match(await page.textContent("#usage-detail"), /100 MB/);
+        await page.keyboard.press("Escape");
+        assert(await page.isHidden("#usage-detail"));
+        const calls = usageRequests;
+        await page.evaluate(() => {
+            Object.defineProperty(document, "hidden", {
+                configurable: true,
+                value: true,
+            });
+            document.dispatchEvent(new Event("visibilitychange"));
+            window.dispatchEvent(new Event("online"));
+        });
+        await page.waitForTimeout(1200);
+        assert.equal(usageRequests, calls);
+        await page.evaluate(() => {
+            delete document.hidden;
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
         const checkOriginal = () =>
             page.waitForFunction(() => {
                 const image = document.querySelector(".mg-stage img");
@@ -381,18 +443,25 @@ try {
                 .boundingBox();
             assert(
                 Math.abs(
-                    bounds.x + bounds.width - trigger.x - trigger.width - 4,
+                    bounds.x + bounds.width - expand.x - expand.width - 4,
                 ) < 1,
             );
-            const [upper, lower] =
-                controls === "article" ? [expand, trigger] : [trigger, expand];
-            assert(Math.abs(upper.y - bounds.y - 4) < 1);
-            assert(Math.abs(expand.x - trigger.x) < 1);
-            assert(
-                Math.abs(
-                    bounds.y + bounds.height - lower.y - lower.height - 4,
-                ) < 1,
-            );
+            assert(Math.abs(expand.y - bounds.y - 4) < 1);
+            if (controls === "article") {
+                assert(Math.abs(expand.x - trigger.x) < 1);
+                assert(
+                    Math.abs(
+                        bounds.y +
+                            bounds.height -
+                            trigger.y -
+                            trigger.height -
+                            4,
+                    ) < 1,
+                );
+            } else {
+                assert(Math.abs(trigger.y - expand.y) < 1);
+                assert(trigger.x + trigger.width <= expand.x);
+            }
         }
         await page.fill("input[name=title]", "Sunset");
         await editorTrigger.focus();
@@ -473,9 +542,11 @@ try {
         await page.fill("#label", "Work");
         await page.fill("#endpoint", "https://fixtures.invalid/work");
         await page.fill("#key", "work-key");
+        assert(await page.isHidden("#usage"));
         await page.uncheck("#cache");
         await page.click("#open");
         await page.waitForSelector("#libraries");
+        await page.waitForSelector('#usage button:text-is("1 GB")');
         const other = await context.newPage();
         other.setDefaultTimeout(6000);
         other.on("pageerror", (e) => errors.push(e.message));
@@ -484,12 +555,17 @@ try {
         await other.fill("#pass", "synthetic password");
         await other.click("#open");
         await other.waitForSelector("article img");
+        await other.waitForSelector('#usage button:text-is("1 GB")');
+        assert.equal(advances, 1);
+        oldApi = true;
         await page.reload();
         await page.waitForSelector("#libraries");
         assert.equal(
             await page.textContent("#libraries option:checked"),
             "Work",
         );
+        assert(await page.isHidden("#usage"));
+        oldApi = false;
         await other.reload();
         await other.waitForSelector("#libraries");
         assert.equal(
@@ -701,6 +777,124 @@ try {
             return transaction("previews", (s) => s.getAllKeys());
         });
         assert.deepEqual(remaining, ["newer"]);
+        // Interrupt a committed request before its local checkpoint, then reopen the same namespace.
+        if (width === 1280) {
+            const recovery = await page.evaluate(async () => {
+                const app = document.querySelector("script[type=module]").src;
+                const { library } = await import(new URL("library.mjs", app));
+                const { get, put, clearLibrary, transaction, range } =
+                    await import(new URL("storage.mjs", app));
+                const config = {
+                    id: "recovery",
+                    catalogId: "catalog",
+                    generation: "1",
+                    persist: true,
+                };
+                const changes = Array.from({ length: 641 }, (_, i) => ({
+                    item: { id: String(i), revision: "1" },
+                    patch: { cloudTrashed: true },
+                }));
+                const seen = new Map();
+                let requests = 0,
+                    duplicates = 0,
+                    legacy = false;
+                const failWrite = (match) => {
+                    const write = IDBObjectStore.prototype.put;
+                    IDBObjectStore.prototype.put = function (value, key) {
+                        if (match(key)) {
+                            IDBObjectStore.prototype.put = write;
+                            this.transaction.abort();
+                            return;
+                        }
+                        return write.call(this, value, key);
+                    };
+                };
+                async function request(path, batch) {
+                    if (path !== "batches") throw Error("Unexpected path");
+                    requests++;
+                    if (batch.batchId === "legacy") legacy = true;
+                    if (batch.items[0].id === "640" && !seen.has("640"))
+                        failWrite((key) => key.includes(":result:"));
+                    const results = batch.items
+                        .slice(batch.offset, batch.offset + 10)
+                        .map(({ id, operationId }) => {
+                            if (seen.has(id)) {
+                                if (seen.get(id) !== operationId)
+                                    throw Error("Operation id changed");
+                                duplicates++;
+                            }
+                            seen.set(id, operationId);
+                            return {
+                                id,
+                                media: { id, sequence: "2", revision: "2" },
+                            };
+                        });
+                    return {
+                        results,
+                        offset:
+                            batch.offset + 10 < batch.items.length
+                                ? batch.offset + 10
+                                : null,
+                    };
+                }
+                const connect = (generation = "1") =>
+                    library(
+                        { ...config, generation },
+                        request,
+                        new AbortController().signal,
+                        () => {},
+                    );
+                const first = connect();
+                const key = first.namespace + "action:v1";
+                failWrite((k) => k === key);
+                const admission = await first
+                    .save(changes)
+                    .catch((error) => error.admission);
+                if (!admission || requests)
+                    throw Error("Admission did not fail closed");
+                const interrupted = await first
+                    .save(changes, undefined, { token: "origin" })
+                    .catch((error) => error.recoverable);
+                if (!interrupted || (await get(key))?.part !== 1)
+                    throw Error("Checkpoint did not survive");
+                await connect("2").resume("origin");
+                if (requests !== 65)
+                    throw Error("Wrong generation resumed work");
+                const blocked = await connect()
+                    .save(changes)
+                    .catch((error) => error.admission);
+                if (!blocked) throw Error("Competing writer admitted");
+                const other = await connect().resume("other");
+                if (other) throw Error("Other tab inherited selection");
+                const reopened = connect();
+                const result = await reopened.resume("origin");
+                await reopened.acknowledge(result.summary);
+                await put(first.namespace + "batch", {
+                    batchId: "legacy",
+                    items: [{ id: "legacy", operationId: "old" }],
+                    offset: 0,
+                });
+                await reopened.resume("origin");
+                await clearLibrary(config.id);
+                const left = await transaction("local", (store) =>
+                    store.count(range(first.namespace)),
+                );
+                return {
+                    left,
+                    legacy,
+                    duplicates,
+                    saved: result.summary.saved,
+                    count: result.saved.length,
+                };
+            });
+            assert.deepEqual(recovery, {
+                left: 0,
+                legacy: true,
+                duplicates: 1,
+                saved: 641,
+                count: 641,
+            });
+        }
         // Exercise a full page boundary without downloading originals.
         const matrix = {
             seed: item,
@@ -719,6 +913,12 @@ try {
             const root = document.querySelector("#gallery");
             document.querySelector("#setup").hidden = true;
             root.hidden = false;
+            const play = HTMLMediaElement.prototype.play;
+            window.plays = 0;
+            HTMLMediaElement.prototype.play = function () {
+                window.plays++;
+                return play.call(this);
+            };
             let videoReads = 0;
             let manager;
             window.reopenMatrix = (
@@ -737,6 +937,10 @@ try {
                     original: async (item) => {
                         if (item.id === "0001") return null;
                         if (item.kind === "video") {
+                            if (window.delayVideo)
+                                await new Promise(
+                                    (resolve) => (window.signVideo = resolve),
+                                );
                             if (!window.brokenVideo) return clip;
                             // An undecodable original followed by a failed URL renewal.
                             root.dataset.videoReads = ++videoReads;
@@ -744,7 +948,18 @@ try {
                         }
                         return document.querySelector("link[rel=icon]").href;
                     },
-                    save: async (changes) => {
+                    save: async (changes, progress, options) => {
+                        if (options?.unchanged) {
+                            const total =
+                                changes.length + options.unchanged.length;
+                            progress(total, {
+                                total,
+                                processed: total,
+                                saved: changes.length,
+                                unchanged: options.unchanged.length,
+                                failed: 0,
+                            });
+                        }
                         window.saveCalls = (window.saveCalls ?? 0) + 1;
                         if (
                             window.rejectNextEdit ||
@@ -926,7 +1141,7 @@ try {
         await page.keyboard.press("Escape");
         await page.getByText("Continue editing", { exact: true }).click();
         await page.click("dialog .mg-primary");
-        await page.waitForSelector('footer output:text("Saved 1 of 1")');
+        await page.waitForSelector('footer output:text("Saved 1 of 2")');
         assert.deepEqual(await page.evaluate(() => window.lastChanges), [
             { id: "0005", patch: { tags: ["summer"] } },
         ]);
@@ -1062,6 +1277,90 @@ try {
             'article:only-child .mg-duration:text-is("1:05")',
         );
         assert.equal(await type.inputValue(), "video");
+        assert.equal(await page.evaluate(() => window.plays), 0);
+        const playing = () =>
+            page.waitForFunction(() => {
+                const v = document.querySelector("dialog video");
+                return (
+                    v &&
+                    v.muted &&
+                    v.playsInline &&
+                    v.controls &&
+                    !v.paused &&
+                    v.currentTime > 0
+                );
+            });
+        await page.click('[aria-label="Edit Trial 2"]');
+        await playing();
+        await page.locator("dialog video").evaluate((v) => {
+            v.pause();
+            v.muted = false;
+            v.volume = 0.4;
+        });
+        await page.click("dialog .mg-expand");
+        await page.focus("dialog video");
+        await page.keyboard.down("Space");
+        await page.keyboard.down("Space");
+        await page.keyboard.up("Space");
+        assert(await page.isChecked(".mg-full-select input"));
+        await page.click("dialog .mg-expand");
+        assert(await page.isChecked(".mg-original input"));
+        const playback = await page.locator("dialog video").evaluate((v) => ({
+            paused: v.paused,
+            muted: v.muted,
+            volume: v.volume,
+            time: v.currentTime,
+        }));
+        assert.equal(playback.paused, true);
+        assert.equal(playback.muted, false);
+        assert(Math.abs(playback.volume - 0.4) < 0.00001);
+        assert(playback.time > 0);
+        await page.keyboard.press("Escape");
+        await page.click("article .mg-expand");
+        await playing();
+        await page
+            .locator("dialog video")
+            .evaluate((v) => v.dispatchEvent(new Event("error")));
+        await playing();
+        await page.click(".mg-full-select input");
+        await page.keyboard.press("Escape");
+        await page.evaluate(() => {
+            const play = HTMLMediaElement.prototype.play;
+            window.denied = 0;
+            HTMLMediaElement.prototype.play = function () {
+                window.denied++;
+                return Promise.reject(
+                    new DOMException("Denied", "NotAllowedError"),
+                );
+            };
+            window.allowPlay = () => (HTMLMediaElement.prototype.play = play);
+        });
+        await page.click('[aria-label="Edit Trial 2"]');
+        await page.waitForFunction(() => window.denied === 1);
+        assert(
+            await page
+                .locator("dialog video")
+                .evaluate((v) => v.paused && v.controls),
+        );
+        await page.evaluate(() => {
+            window.allowPlay();
+            return document.querySelector("dialog video").play();
+        });
+        await playing();
+        await page.keyboard.press("Escape");
+        const beforeDelay = await page.evaluate(() => {
+            window.delayVideo = true;
+            return window.plays;
+        });
+        await page.click("article .mg-expand");
+        await page.waitForFunction(() => Boolean(window.signVideo));
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#gallery dialog", { state: "detached" });
+        await page.evaluate(() => {
+            window.delayVideo = false;
+            window.signVideo();
+        });
+        assert.equal(await page.evaluate(() => window.plays), beforeDelay);
         for (const size of ["Large", "Small", "Medium"]) {
             await page.getByLabel("Thumbnail size").first().selectOption(size);
             const badge = await page.locator(".mg-duration").boundingBox();
@@ -1085,6 +1384,13 @@ try {
                 .click({ trial: true });
             await page.keyboard.press("Escape");
         }
+        await type.selectOption("");
+        await page.waitForSelector('[aria-label="Edit Trial 3"]');
+        await page.click('[aria-label="Edit Trial 3"]');
+        await page.focus("dialog .mg-expand");
+        await page.keyboard.press("ArrowLeft");
+        await playing();
+        await page.keyboard.press("Escape");
         await type.selectOption("image");
         await page.waitForSelector('[aria-label="Edit Trial 0"]');
         assert.equal(await page.locator(".mg-duration").count(), 0);
@@ -1297,6 +1603,12 @@ try {
             "181",
         );
         await page.getByText("Select page", { exact: true }).click();
+        await page.keyboard.press("ArrowLeft");
+        assert.equal(
+            await page.locator("nav input[type=number]").first().inputValue(),
+            "161",
+        );
+        await page.keyboard.press("ArrowRight");
         await page.getByText("Mark as duplicates", { exact: true }).click();
         await page.waitForSelector('button:text-is("Clear selection")', {
             state: "hidden",
@@ -1394,14 +1706,89 @@ try {
                         .click();
                 await page.getByText("Select page", { exact: true }).click();
             }
-            await page.waitForSelector('.mg-selection:text("640 selected")');
+            await page.waitForSelector('.mg-selection:text("600 selected")');
             await page.waitForSelector(
                 'footer output:text("Select up to 640 items")',
             );
             assert.equal(
                 await page.locator("article input:checked").count(),
-                99,
+                59,
             );
+            await page.getByText("Select all matching items (641)").click();
+            assert.equal(
+                await page
+                    .getByText("Mark as duplicates", { exact: true })
+                    .count(),
+                0,
+            );
+            await page.getByText("Deselect page", { exact: true }).click();
+            await page.evaluate(() => window.reopenMatrix(false, 642));
+            await page.waitForSelector('.mg-selection:text("541 selected")');
+            await page.click('button:text-is("Clear selection")');
+            await sizes.first().selectOption("20");
+            const position = page.locator("nav input[type=number]").first();
+            await position.fill("41");
+            await position.press("Enter");
+            await page.getByText("Select page", { exact: true }).click();
+            await page.keyboard.press("ArrowRight");
+            assert.equal(await position.inputValue(), "61");
+            await page.getByText("Trash selected", { exact: true }).click();
+            await page.waitForFunction(
+                () =>
+                    document.querySelector("nav input[type=number]").value ===
+                    "41",
+            );
+            assert.equal(
+                await page
+                    .locator(".mg-grid")
+                    .evaluate((grid) => grid.scrollTop),
+                0,
+            );
+            await sizes.first().selectOption("100");
+            await page.evaluate(() => window.reopenMatrix(false, 1280));
+            await page.getByText("Select all matching items (1280)").click();
+            await page.click('button:text-is("Trash selected")');
+            await page.waitForSelector(
+                'footer output:text("Saved 1280 of 1280")',
+            );
+            await countCards(0);
+            await page.evaluate(() => (window.partialEdit = true));
+            await page.click('button:text-is("Undo")');
+            await countCards(1);
+            assert(await page.isEnabled('button:text-is("Undo")'));
+            await page.click('button:text-is("Redo")');
+            await countCards(0);
+            await page.click('button:text-is("Undo")');
+            await countCards(1);
+            await page.click('button:text-is("Undo")');
+            await countCards(100);
+            await page.evaluate(() => window.reopenMatrix(false, 1281));
+            await page.getByText("Select all matching items (1281)").click();
+            await page.click('button:text-is("Trash selected")');
+            await page.click(
+                'dialog[aria-label*="1281"] button:text-is("Cancel")',
+            );
+            await page.waitForSelector('.mg-selection:text("1281 selected")');
+            await page.click('button:text-is("Trash selected")');
+            await page.click(
+                'dialog[aria-label*="1281"] button:text-is("Trash")',
+            );
+            await countCards(0);
+            assert(await page.isDisabled('button:text-is("Undo")'));
+            assert(await page.isDisabled('button:text-is("Redo")'));
+            await page.evaluate(() => window.reopenMatrix(false, 50000));
+            await page.getByText("Select all matching items (50000)").click();
+            await page.getByText("Deselect page", { exact: true }).click();
+            await page.evaluate(() => window.reopenMatrix(false, 50001));
+            await page.waitForSelector('.mg-selection:text("49900 selected")');
+            assert.equal(await cards.count(), 100);
+            await page.click('button:text-is("Trash selected")');
+            await page.waitForSelector('dialog[aria-label*="49900"]');
+            await page.click(
+                'dialog[aria-label*="49900"] button:text-is("Cancel")',
+            );
+            await page.waitForSelector('.mg-selection:text("49900 selected")');
+            await page.click('button:text-is("Clear selection")');
         }
         if (process.argv.includes("--measure")) {
             await page.evaluate(async (seed) => {

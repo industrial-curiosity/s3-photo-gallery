@@ -23,3 +23,11 @@ The metadata fixture serialized to 16,453,061 bytes. At 5 Mbps uncompressed tran
 The API tests simulate stale index hits, counter contention, interrupted delivery and replay. They also reject writes and signing during an interrupted build, legacy rollback or mismatched generation, then verify recovery on the original binding. They do not perform a producer conversion or reconcile live writes across a reversal.
 
 Public hosting requires separate owner DNS, certificate, bucket and API configuration. No production endpoint, conversion or rollout is implied by these results.
+
+## Storage and review regression checks
+
+Run `npm run test` for the synthetic owner, client and manager checks. The owner lists 50,000 originals and 100,000 thumbnails, races leases, advances the clock and injects malformed pages and access failures. Check that partial counts stay private and CONTROL stays unchanged. The client tests move through 2, 8.5 and 15 minutes, reconnect after offline expiry and compare additions, backfill, Trash, removal and sync gaps. A separate 50,000-item edit excludes 21 matches and submits 49,979 operations across 79 manifests.
+
+Run `npm run build` and `npm run test:browser` with isolated Playwright Chromium. Check the total by keyboard and touch, hidden-tab request counts, older APIs and connection changes. The browser fixture aborts admission and a later IndexedDB checkpoint, then opens another client and verifies identical operation IDs, scoped recovery, legacy delivery and Forget. The 65-second VP8 fixture contains 130 frames so the tests can observe playback time advancing. Exercise Space, URL renewal, denied autoplay, delayed signing, page arrows, partial history replay and oversized cancellation at both review sizes where applicable.
+
+Run `npm run benchmark` for local filtering and `npm run test:stacks` for synthesized permissions. For an authorized read-only comparison, select the intended owner configuration as described in [operations](operations.md) and use `npx cdk diff --no-change-set`. Expect the Gallery code and exact listing policy. No deployment is part of these checks.

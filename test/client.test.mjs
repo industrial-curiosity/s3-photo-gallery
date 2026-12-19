@@ -139,3 +139,267 @@ test("manual duplicate storage is scoped to the cached connector and catalog gen
     assert.equal(key(true), "family:photos:3:duplicates");
     assert.equal(key(false), undefined);
 });
+
+import { estimates, formatBytes, shade } from "../static-website/usage.mjs";
+test("measurement age and estimates reconcile only comparable, newer complete snapshots", () => {
+    assert.deepEqual(
+        [0, 120000, 510000, 900000, 1200000].map(shade),
+        [0, 0, 90, 179, 179],
+    );
+    assert.equal(formatBytes(1000000000n), "1 GB");
+    const model = estimates();
+    const measurement = (sequence, count = "2") => ({
+        sequence,
+        completedAt: new Date(1000 * Number(sequence)).toISOString(),
+        originals: { bytes: "900000000" },
+        thumbnails: { bytes: count === "0" ? "0" : "100000", count },
+    });
+    model.measure(measurement("1"));
+    model.sync([], "1");
+    const item = {
+        id: "a",
+        sequence: "2",
+        size: 10000000,
+        thumbnails: { 320: { status: "ready" } },
+    };
+    model.sync([item, item], "2");
+    assert.equal(model.totals().originals, 910000000n);
+    assert.equal(model.totals().thumbnails, 150000n);
+    item.thumbnails[1280] = { status: "ready" };
+    item.sequence = "3";
+    model.sync([item], "3");
+    model.sync([{ ...item, cloudTrashed: true, sequence: "4" }], "4");
+    model.sync([item], "4");
+    assert.equal(model.totals().thumbnails, 200000n);
+    assert(model.totals().estimated);
+    model.sync([], "5");
+    assert(!model.totals().estimated);
+    model.measure(measurement("5", "0"));
+    model.sync([{ ...item, sequence: "6" }], "6");
+    assert.equal(model.totals().thumbnails, 0n);
+    model.sync(null);
+    model.sync([item], "7");
+    assert(!model.totals().estimated);
+    model.measure(measurement("7"));
+    model.measure(measurement("1"));
+    assert.equal(model.totals().completedAt, measurement("7").completedAt);
+});
+
+test("memory delivery distinguishes item failures, rejected parts and untouched work", async (t) => {
+    t.mock.getter(globalThis, "navigator", () => ({ onLine: true }));
+    const changes = Array.from({ length: 1281 }, (_, i) => ({
+        item: { id: String(i), revision: "1" },
+        patch: { cloudTrashed: true },
+    }));
+    const seen = [];
+    let summary;
+    const data = library(
+        { id: "memory", catalogId: "c", generation: "1", persist: false },
+        async (_, batch) => {
+            const first = batch.items[0].id;
+            if (first === "640")
+                throw Object.assign(Error("Stale"), { status: 409 });
+            seen.push(batch.batchId);
+            const results = batch.items
+                .slice(batch.offset, batch.offset + 10)
+                .map(({ id }) =>
+                    id === "9"
+                        ? { id, error: "Conflict" }
+                        : { media: { id, sequence: "2" } },
+                );
+            return {
+                results,
+                offset:
+                    batch.offset + 10 < batch.items.length
+                        ? batch.offset + 10
+                        : null,
+            };
+        },
+        new AbortController().signal,
+        () => {},
+    );
+    const saved = await data.save(changes, (_, state) => (summary = state));
+    assert.equal(new Set(seen).size, 1);
+    assert.equal(saved.length, 639);
+    assert.equal(summary.failed, 1);
+    assert.equal(summary.rejected, 640);
+    assert.equal(summary.unattempted, 1);
+});
+
+test("50,000 matches with exclusions deliver exactly the frozen ordered targets", async (t) => {
+    t.mock.getter(globalThis, "navigator", () => ({ onLine: true }));
+    const { Selection } = await import("../static-website/selection.mjs");
+    const ids = Array.from({ length: 50000 }, (_, i) => String(i));
+    const selected = new Selection();
+    selected.capture(ids, 40);
+    selected.toggle(ids.slice(20, 40), false);
+    selected.toggle(["1000"], false);
+    selected.reconcile(new Set([...ids, "new"]));
+    const changes = selected
+        .ordered()
+        .map((id) => ({
+            item: { id, revision: "1" },
+            patch: { category: "Trip" },
+        }));
+    let processed = 0,
+        parts = 0;
+    const data = library(
+        { id: "bulk", catalogId: "c", generation: "1", persist: false },
+        async (_, batch) => {
+            if (!batch.offset) parts++;
+            const results = batch.items
+                .slice(batch.offset, batch.offset + 10)
+                .map(({ id }) => {
+                    assert.equal(id, changes[processed++].item.id);
+                    return { media: { id, sequence: "2" } };
+                });
+            return {
+                results,
+                offset:
+                    batch.offset + 10 < batch.items.length
+                        ? batch.offset + 10
+                        : null,
+            };
+        },
+        new AbortController().signal,
+        () => {},
+    );
+    const saved = await data.save(changes, (n, state) => {
+        assert.equal(state.total, 49979);
+        assert.equal(state.saved, n);
+    });
+    assert.equal(parts, 79);
+    assert.equal(saved.length, 49979);
+    assert.equal(processed, 49979);
+    assert(!saved.some((row) => row.id === "new"));
+});
+
+test("an interrupted tail resumes with its original ids and earlier successes", async (t) => {
+    t.mock.getter(globalThis, "navigator", () => ({ onLine: true }));
+    const changes = Array.from({ length: 641 }, (_, i) => ({
+        item: { id: String(i), revision: "1" },
+        patch: { category: "Trip" },
+    }));
+    let lost;
+    const data = library(
+        { id: "uncached", catalogId: "c", generation: "1", persist: false },
+        async (_, batch) => {
+            if (batch.items.length === 1) {
+                if (!lost) {
+                    lost = structuredClone(batch);
+                    throw Object.assign(Error("Reconnect"), { status: 401 });
+                }
+                assert.deepEqual(batch, lost);
+            }
+            const results = batch.items
+                .slice(batch.offset, batch.offset + 10)
+                .map(({ id }) => ({ media: { id, sequence: "2" } }));
+            return {
+                results,
+                offset:
+                    batch.offset + 10 < batch.items.length
+                        ? batch.offset + 10
+                        : null,
+            };
+        },
+        new AbortController().signal,
+        () => {},
+    );
+    await assert.rejects(data.save(changes, undefined, { token: "mine" }), {
+        recoverable: true,
+    });
+    const recovered = await data.resume("mine");
+    assert.equal(recovered.summary.saved, 641);
+    assert.equal(new Set(recovered.saved.map((row) => row.id)).size, 641);
+    assert.equal(await data.resume("mine"), undefined);
+});
+
+test("visible storage uses server age, waits through offline expiry and refreshes once on return", async (t) => {
+    const { usage } = await import("../static-website/usage.mjs");
+    const start = Date.UTC(2026, 1, 1);
+    let now = start,
+        online = true,
+        posts = 0,
+        reads = 0;
+    t.mock.method(Date, "now", () => now + 35000);
+    t.mock.getter(globalThis, "navigator", () => ({ onLine: online }));
+    const button = Object.assign(new EventTarget(), {
+        setAttribute() {},
+        removeAttribute() {},
+        style: {
+            setProperty(_, value) {
+                this.color = value;
+            },
+            removeProperty() {},
+        },
+    });
+    const detail = {};
+    const wrapper = Object.assign(new EventTarget(), {
+        querySelector: (name) => (name === "button" ? button : detail),
+    });
+    globalThis.document = Object.assign(new EventTarget(), {
+        getElementById: () => wrapper,
+        hidden: false,
+    });
+    globalThis.window = new EventTarget();
+    const controller = new AbortController();
+    t.after(() => {
+        controller.abort();
+        delete globalThis.document;
+        delete globalThis.window;
+    });
+    const request = async (path, body) => {
+        assert.equal(path, "storage-usage");
+        if (body) posts++;
+        else reads++;
+        const completedAt = new Date(posts ? now : start).toISOString();
+        return {
+            state: now - start >= 900000 && !posts ? "due" : "fresh",
+            serverTime: now,
+            retryMs: 0,
+            result: {
+                originals: { bytes: "1000", count: "1" },
+                thumbnails: { bytes: "0", count: "0" },
+                completedAt,
+                sequence: "1",
+            },
+        };
+    };
+    const meter = usage(
+        { capabilities: ["storage-usage"] },
+        request,
+        controller.signal,
+        "test:",
+        assert.fail,
+    );
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    await settle();
+    for (const [age, color] of [
+        [120000, 0],
+        [510000, 90],
+        [899999, 179],
+    ]) {
+        now = start + age;
+        meter.check();
+        meter.sync([], "1");
+        assert.equal(
+            button.style.color,
+            "rgb(" + [color, color, color].join(",") + ")",
+        );
+    }
+    assert.equal(reads, 1);
+    online = false;
+    now = start + 900000;
+    globalThis.window.dispatchEvent(new Event("offline"));
+    meter.check();
+    assert.match(detail.textContent, /15 min ago · Offline/);
+    assert.equal(posts, 0);
+    online = true;
+    globalThis.window.dispatchEvent(new Event("online"));
+    meter.check();
+    await settle();
+    assert.equal(posts, 1);
+    assert.equal(button.style.color, "rgb(0,0,0)");
+    controller.abort();
+    assert(wrapper.hidden);
+});

@@ -146,7 +146,6 @@
     right: 0.25rem;
     top: 0.25rem;
 }
-.mg-frame .mg-expand,
 .mg-grid .mg-menu {
     top: auto;
     bottom: 0.25rem;
@@ -213,8 +212,29 @@
     position: absolute;
     inset: 0;
 }
-.mg-frame:has(video) .mg-expand {
-    bottom: 3.5rem;
+.mg-frame .mg-menu {
+    right: 2.75rem;
+    z-index: 2;
+}
+.mg-dialog:not(.mg-full) .mg-full-select {
+    display: none;
+}
+.mg-full .mg-full-select {
+    position: absolute;
+    bottom: 4rem;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: .5rem;
+    background: #14201ee6;
+    border-radius: .55rem;
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    white-space: nowrap;
+}
+.mg-frame .mg-menu div {
+    top: 2.25rem;
+    right: -2.5rem;
 }
 .mg :is(img, video) {
     width: 100cqw;

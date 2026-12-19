@@ -220,3 +220,78 @@ test("adding a tag preserves embedded commas and backslashes in shared labels", 
         "wave",
     ]);
 });
+
+import { Selection } from "../static-website/selection.mjs";
+import { manifests } from "../static-website/actions.mjs";
+import { push } from "../static-website/manager.mjs";
+
+test("manual pages are atomic, frozen exclusions preserve order and scope at scale", () => {
+    const selection = new Selection();
+    const ids = Array.from({ length: 50000 }, (_, i) => String(i));
+    selection.toggle(ids.slice(0, 600), true, 40);
+    assert.match(selection.toggle(ids.slice(600, 641), true, 640), /640/);
+    assert.equal(selection.size, 600);
+    selection.toggle(ids.slice(600, 640), true, 600);
+    assert.equal(selection.size, 640);
+    selection.capture(ids, 640);
+    selection.toggle(ids.slice(100, 200), false);
+    selection.toggle(["40"], false);
+    assert.match(selection.toggle(["new"], true), /again/);
+    const stored = JSON.parse(JSON.stringify(selection.snapshot("family:1")));
+    selection.clear();
+    selection.restore(stored, "family:2");
+    assert.equal(selection.size, 0);
+    selection.restore(stored, "family:1");
+    assert.equal(selection.anchor, 40);
+    selection.reconcile(new Set([...ids.slice(1), "new"]));
+    selection.toggle(["42", "40"], true);
+    assert.equal(selection.size, 49899);
+    assert.deepEqual(selection.ordered().slice(38, 42), [
+        "39",
+        "40",
+        "41",
+        "42",
+    ]);
+    selection.clear();
+    assert.equal(selection.anchor, undefined);
+});
+
+test("immutable manifests bound UTF-8 bytes including envelope and retain single tails", () => {
+    const changes = Array.from({ length: 1281 }, (_, i) => ({
+        item: { id: String(i), revision: "old" },
+        patch: { tags: ["東京"] },
+    }));
+    for (const n of [640, 641, 1280, 1281]) {
+        const batches = manifests(changes.slice(0, n), {
+            catalogId: "a",
+            generation: "1",
+        });
+        assert.equal(batches.length, Math.ceil(n / 640));
+        assert.equal(batches.at(-1).items.length, n % 640 || 640);
+        assert.equal(
+            new Set(batches.flatMap((b) => b.items.map((op) => op.operationId)))
+                .size,
+            n,
+        );
+    }
+    for (const change of changes)
+        change.patch.tags = Array.from(
+            { length: 50 },
+            (_, i) => "東".repeat(24) + i,
+        );
+    const parts = manifests(changes, { catalogId: "test", generation: "1" });
+    changes[0].patch.tags = [];
+    assert.equal(parts[0].items[0].patch.tags.length, 50);
+    assert(parts.length > 3);
+    for (const part of parts)
+        assert(
+            Buffer.byteLength(JSON.stringify({ ...part, offset: 639 })) <=
+                1048576,
+        );
+    const history = [];
+    push(history, changes.slice(0, 1280));
+    assert.equal(history[0].length, 1280);
+    push(history, [changes[0]]);
+    assert.equal(history.length, 1);
+    assert.equal(history[0].length, 1);
+});

@@ -13,6 +13,7 @@ body {
     display: none !important;
 }
 #mast {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -176,4 +177,34 @@ body {
 #panel #cancel-key {
     color: #125953;
     background: transparent;
+}
+#mast #usage button {
+    background: transparent;
+    color: var(--age, black);
+    font-variant-numeric: tabular-nums;
+    padding: 8px;
+    transition: color 1s linear;
+}
+#mast #usage button:is(:hover,:focus) {
+    color: black;
+    transition: none;
+    outline: 2px solid currentColor;
+}
+#usage-detail {
+    position: absolute;
+    top: 100%;
+    pointer-events: none;
+    right: 4%;
+    max-width: min(24rem,92vw);
+    box-sizing: border-box;
+    background: #123631;
+    color: white;
+    padding: 12px;
+    border-radius: 8px;
+    z-index: 5;
+    line-height: 1.5;
+}
+@media (forced-colors: active) {
+    #mast #usage button { color: ButtonText; transition: none; }
+    #usage-detail { border: 1px solid CanvasText; }
 }

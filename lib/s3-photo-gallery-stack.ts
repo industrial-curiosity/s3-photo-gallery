@@ -159,22 +159,21 @@ export class S3PhotoGalleryStack extends Stack {
                 ]),
             }),
         );
+        const bucketArn = "arn:" + this.partition + ":s3:::" + bucket;
+        const paths = ["media/", "thumbnails/v1/"].map(
+            (path) => prefix + "/" + library + "/" + path,
+        );
+        service.addToRolePolicy(
+            new PolicyStatement({
+                actions: ["s3:ListBucket"],
+                resources: [bucketArn],
+                conditions: { StringEquals: { "s3:prefix": paths } },
+            }),
+        );
         service.addToRolePolicy(
             new PolicyStatement({
                 actions: ["s3:GetObject"],
-                resources: ["media/*", "thumbnails/v1/*"].map(
-                    (path) =>
-                        "arn:" +
-                        this.partition +
-                        ":s3:::" +
-                        bucket +
-                        "/" +
-                        prefix +
-                        "/" +
-                        library +
-                        "/" +
-                        path,
-                ),
+                resources: paths.map((path) => bucketArn + "/" + path + "*"),
             }),
         );
         const api = new HttpApi(this, "Api", {

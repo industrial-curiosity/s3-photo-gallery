@@ -16,7 +16,10 @@ export async function transaction(name, fn) {
     return new Promise((resolve, reject) => {
         const result = fn(tx.objectStore(name));
         tx.oncomplete = () => resolve(result?.result);
-        tx.onabort = () => reject(tx.error);
+        tx.onabort = () =>
+            reject(
+                tx.error ?? Error("Device storage transaction interrupted."),
+            );
     });
 }
 export const get = (key) => transaction("local", (s) => s.get(key));
@@ -94,4 +97,34 @@ export async function secret(value, password, unlock = false, endpoint = "") {
     return new TextDecoder().decode(
         await crypto.subtle.decrypt(opts, key, new Uint8Array(value.data)),
     );
+}
+
+// Read and conditionally write in the same transaction, even without Web Locks.
+export async function updateLocal(key, signal, update) {
+    let value, failure;
+    try {
+        await transaction("local", (store) => {
+            const read = store.get(key);
+            read.onsuccess = () => {
+                if (signal.aborted) return;
+                try {
+                    value = update(read.result, store);
+                } catch (error) {
+                    // A synchronous failure after queued writes must roll back the entire checkpoint.
+                    failure = error;
+                    try {
+                        store.transaction.abort();
+                    } catch (abortError) {
+                        if (abortError.name !== "InvalidStateError")
+                            failure = abortError;
+                    }
+                }
+            };
+        });
+    } catch (error) {
+        throw failure ?? error;
+    }
+    signal.throwIfAborted();
+    if (failure) throw failure;
+    return value;
 }

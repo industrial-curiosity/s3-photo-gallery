@@ -140,6 +140,24 @@ try {
                     "authorization",
                 ),
             );
+            const listings = resources
+                .filter((r) => r.Type === "AWS::IAM::Policy")
+                .flatMap((r) => r.Properties.PolicyDocument.Statement)
+                .filter(
+                    (r) =>
+                        r.Action === "s3:ListBucket" &&
+                        JSON.stringify(r.Resource).includes(api.bucket),
+                );
+            assert.equal(listings.length, 1);
+            assert.deepEqual(listings[0].Condition, {
+                StringEquals: {
+                    "s3:prefix": [
+                        "photo-copy/personal/media/",
+                        "photo-copy/personal/thumbnails/v1/",
+                    ],
+                },
+            });
+            assert(!types.includes("AWS::Events::Rule"));
             const rules = resources
                 .filter((r) => r.Type === "AWS::IAM::Policy")
                 .flatMap((r) => r.Properties.PolicyDocument.Statement)

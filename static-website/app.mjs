@@ -1,3 +1,4 @@
+import { usage } from "./usage.mjs";
 import { mount } from "./manager.mjs";
 import { updates } from "./update.mjs";
 import { secret, clearLibrary } from "./storage.mjs";
@@ -169,6 +170,7 @@ function clearSession(id) {
     if (readSession(tabChoice)?.id === id) sessionStorage.removeItem(tabChoice);
     sessionStorage.removeItem(sessionName(id));
     sessionStorage.removeItem("gallery.view." + id);
+    sessionStorage.removeItem("gallery.selection." + id);
 }
 channel.onmessage = ({ data }) => {
     if (data.forgot) {
@@ -256,6 +258,7 @@ el("connect").onsubmit = async (event) => {
             id: pin?.id ?? crypto.randomUUID(),
             catalogId: info.catalogId,
             generation: info.generation,
+            capabilities: info.capabilities,
             endpoint,
             label: name,
             persist,
@@ -288,24 +291,49 @@ el("connect").onsubmit = async (event) => {
         el("gallery").hidden = el("switch").hidden = false;
         switcher();
 
-        const data = library(
+        const pinned = client(endpoint, key, attempt.signal, config);
+        const data = library(config, pinned, attempt.signal, notice);
+        const meter = usage(
             config,
-            client(endpoint, key, attempt.signal, config),
+            pinned,
             attempt.signal,
-            notice,
+            data.namespace,
+            (error) => {
+                lock();
+                notice(error.message);
+            },
         );
         const save = async (...args) => {
-            const result = await data.save(...args);
-            channel.postMessage({ changed: config.id });
-            return result;
+            try {
+                const result = await data.save(...args);
+                if (!attempt.signal.aborted)
+                    channel.postMessage({ changed: config.id });
+                return result;
+            } catch (error) {
+                if (
+                    !attempt.signal.aborted &&
+                    ([401, 403].includes(error.status) || error.identity)
+                ) {
+                    lock();
+                    notice(error.message);
+                }
+                throw error;
+            } finally {
+                setTimeout(() => {
+                    if (!attempt.signal.aborted) refresh?.();
+                }, 0);
+            }
         };
         manager = mount(el("gallery"), { ...data, save });
         let pending;
         refresh = async () => {
+            meter.check();
             if (pending || manager?.busy() || attempt.signal.aborted) return;
             pending = true;
             try {
-                if (navigator.onLine) await data.resume();
+                if (navigator.onLine && (await manager.recover(data.resume)))
+                    channel.postMessage({ changed: config.id });
+                if (attempt.signal.aborted) return;
                 await data.sync((items, complete, suggestions) => {
                     if (attempt.signal.aborted) return;
                     manager.update(items, complete, suggestions);
@@ -314,7 +342,7 @@ el("connect").onsubmit = async (event) => {
                             ? ""
                             : "Indexing library · Results are partial",
                     );
-                });
+                }, meter.sync);
                 if (!attempt.signal.aborted)
                     notice(
                         navigator.onLine
@@ -323,7 +351,7 @@ el("connect").onsubmit = async (event) => {
                     );
             } catch (err) {
                 if (attempt.signal.aborted) return;
-                if ([401, 403].includes(err.status)) lock();
+                if ([401, 403].includes(err.status) || err.identity) lock();
                 notice(
                     navigator.onLine
                         ? err.message
@@ -392,4 +420,4 @@ addEventListener("focus", () => refresh?.());
 setInterval(() => {
     if (!document.hidden) refresh?.();
 }, 60000);
-updates(el("upgrade"), () => manager?.busy(), notice);
+updates(el("upgrade"), () => manager?.busy() || manager?.working(), notice);

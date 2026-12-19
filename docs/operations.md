@@ -128,11 +128,11 @@ Choose **All media**, **Images** or **Videos** in the toolbar. This choice works
 
 Use **Per page** above or below the grid to choose Auto, 20, 50 or 100 items. Auto fills complete rows based on thumbnail size. **Filters & sort** includes **Untagged** and **Uncategorized**. Choose both to find items missing both labels.
 
-Click a thumbnail to view the original and edit its details or use the fullscreen icon directly. On thumbnails, fullscreen is at the top right and the three-dot menu is at the bottom right. In the editor, the menu is at the top right and fullscreen is at the bottom right, above video playback controls. Both menus let you rotate, move to Trash or restore. Escape closes the menu and keeps your draft. If you have unsaved changes when moving an item, choose **Save**, **Discard** or **Continue editing**. A failed move leaves the editor open. If the browser cannot display the format, try **Open original**. Opening an item requests the original even if its thumbnail is missing, which can increase transfer costs.
+Click a thumbnail to view the original and edit its details or use the fullscreen icon directly. On thumbnails, fullscreen is at the top right and the three-dot menu is at the bottom right. In the editor and fullscreen, both controls sit together at the top right. Use Left and Right to page through the grid or move between originals. In fullscreen, press Space or use the checkbox above the playback controls to toggle selection. Videos open muted and try to play inline. Press Play if your browser blocks autoplay. Switching views keeps the current position, sound and pause state. Both menus let you rotate, move to Trash or restore. Escape closes the menu and keeps your draft. If you have unsaved changes when moving an item, choose **Save**, **Discard** or **Continue editing**. A failed move leaves the editor open. If the browser cannot display the format, try **Open original**. Opening an item requests the original even if its thumbnail is missing, which can increase transfer costs.
 
 ### Edit labels together
 
-Select up to 640 items across pages using the grid checkboxes or **Select item** in the editor. The same tab restores your selection when you reopen the library. Changing filters or sort order clears it.
+Select up to 640 items across pages using the grid checkboxes or **Select item** in the editor. The same tab restores your selection when you reopen the library. Changing filters or sort order clears it. Once indexing finishes, **Select all matching items** freezes the current multi-page results. Uncheck individual items or deselect pages to exclude them. Clear and select again to include new arrivals. Duplicate linking is limited to 640. When a selection edit removes matches, the gallery returns to the first selection position or the last full page.
 
 Choose **Edit labels**. The form now starts with shared values. Saving clears the completed selection, including items that already matched. A partial save keeps failed items selected for retry. Canceling or rejecting a save keeps your selection.
 
@@ -141,6 +141,12 @@ Choose **Edit labels**. The form now starts with shared values. Saving clears th
 - Faded tags belong to some items. Leave them alone to preserve those memberships. Click a faded tag once to add it to all selected items. Click it again to remove it from all.
 
 For example, if two photos have **coast** and only one has **sunset**, adding **holiday** gives both photos **coast** and **holiday**. The photo that had **sunset** keeps it. Reopen the selection to check the shared and faded tags. **Undo** restores the previous values of saved items.
+
+### Follow a large edit
+
+Labels, Trash and Restore show saved, unchanged and failed counts. A request can be rejected before its items run. Review refreshed values before retrying rejected and untouched items. Through 1,280 selected items, Undo covers confirmed changes together. Above that number, confirmation is required and the first successful change clears Undo and Redo. History stays in the current tab and another tab’s edits can invalidate it.
+
+Keep the library open while saving. If disconnected, reopen the same connection to resume cached work. Without caching, closing loses recovery. Refresh and check what changed before starting again. A full edit of 50,000 changed items needs at least 5,000 batch requests plus catalog reads, writes and receipt storage. Finish pending edits and close older editor tabs before rolling back. Reopen the compatible release to recover interrupted work. Rollback preserves confirmed cloud edits.
 
 ### Review duplicates
 
@@ -167,3 +173,11 @@ For planned rotation, generate another key, add its verifier alongside the old o
 Owners pay for S3 storage, reads and transfer, DynamoDB reads, transaction and index writes, API requests, Lambda, logging and website delivery. Budget separately for full original verification and backups. The first snapshot reads every metadata row. Receipt and change history grow with writes. Confirm regional charges before load tests.
 
 Release assets are published before the shell entry and release manifest. Keep old assets available. Rebuild a known compatible revision and publish it under a fresh build stamp to roll back. Reload the gallery to fetch the current release. Open tabs check for updates in the background every six hours and offer **Refresh to update** once the complete release is ready. Finish edits before refreshing. For installations that still serve the previous cached page, open the gallery once with `/?refresh=1` on the same origin after deployment. This preserves saved connections and site trust. For catalog rollback freeze both writers, preserve a backup, reconcile intervening writes and restore only a verified compatible binding. Removing the gallery stack leaves imported data intact. Review retained site storage, DNS and CORS separately.
+
+## Library storage
+
+The header counts current originals and v1 thumbnails, including Trash and unreferenced objects under those paths, across all filters. It excludes old versions, unfinished uploads and unrelated paths. Focus, hover or tap the total for decimal subtotals, measurement time, age and status. Black fades to pale grey between two and fifteen minutes. The ≈ mark uses observed size changes and the last mean thumbnail size when available. Direct object changes, concurrent uploads and silent removals can wait for the next measurement. This is a storage measurement, not a bill.
+
+Visible online galleries share a measurement for 15 minutes. Hidden or closed galleries stop requesting pages. An outstanding request can finish. A scan of 50,000 originals and 100,000 thumbnails with full pages costs 150 S3 list requests and 15 API advances plus Lambda and DynamoDB work. No files are downloaded to measure storage.
+
+Deploy the approved owner API and exact listing grant before publishing the site. Older APIs omit the indicator. If unavailable, check connectivity, the two listing prefixes and the table permissions. The previous total stays visible during retry delays of one to fifteen minutes. Roll back the site before reverting the API and grant. Inert summaries need no migration. Only after explicit deployment approval, compare a separate test library of known sizes in two tabs, check that the second reuses the total and verify no further listing requests with both tabs closed.
