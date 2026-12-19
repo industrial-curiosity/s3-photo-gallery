@@ -44,14 +44,17 @@ export async function saveLinks(key, version, links) {
     return saved;
 }
 const interval = 6 * 60 * 60 * 1000;
-export const due = (last, now) =>
-    last === undefined || last > now || now - last >= interval;
-export async function reserve(now) {
+const resumeInterval = 30000;
+export const due = (last, now, resume = false) =>
+    last === undefined ||
+    last > now ||
+    now - last >= (resume ? resumeInterval : interval);
+export async function reserve(now, resume = false) {
     let ok = false;
     await transaction("local", (s) => {
         const req = s.get("lastAttempt");
         req.onsuccess = () => {
-            if (due(req.result, now)) {
+            if (due(req.result, now, resume)) {
                 ok = true;
                 s.put(now, "lastAttempt");
             }

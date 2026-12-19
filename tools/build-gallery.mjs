@@ -1,5 +1,11 @@
 import { build } from "esbuild";
-import { mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import {
+    mkdirSync,
+    readFileSync,
+    writeFileSync,
+    readdirSync,
+    rmSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 const base = ".gallery-build";
 const src = "static-website";
@@ -26,6 +32,9 @@ const tag = version + "-" + hash.digest("hex").slice(0, 12);
 const folder = "/v/" + tag + "/";
 const assets = base + "/assets";
 const release = base + "/release";
+// CDK packages both directories in full. Deployment handles retention after publication.
+for (const directory of [assets, release])
+    rmSync(directory, { recursive: true, force: true });
 mkdirSync(assets + folder, { recursive: true });
 mkdirSync(release, { recursive: true });
 for (const file of files) writeFileSync(assets + folder + file, asset(file));
@@ -42,11 +51,15 @@ writeFileSync(release + "/sw.js", worker);
 // Previously installed clients still discover workers via release.json.
 writeFileSync(assets + "/sw-" + tag + ".js", worker);
 writeFileSync(release + "/release.json", JSON.stringify({ tag }));
-await build({
-    entryPoints: ["handlers/gallery/index.mjs"],
-    outfile: base + "/api/index.js",
-    platform: "node",
-    target: "node24",
-    format: "cjs",
-    bundle: true,
-});
+for (const [source, output] of [
+    ["gallery", "api"],
+    ["releases", "releases"],
+])
+    await build({
+        entryPoints: ["handlers/" + source + "/index.mjs"],
+        outfile: base + "/" + output + "/index.js",
+        platform: "node",
+        target: "node24",
+        format: "cjs",
+        bundle: true,
+    });

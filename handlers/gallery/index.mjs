@@ -1,3 +1,4 @@
+import { attachment } from "./attachment.mjs";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -23,12 +24,16 @@ const sign = (input) =>
 async function signedReads(c, body) {
     fields(body, ["ids", "variant"]);
     const { ids, variant } = body;
+    const download = variant === "download";
+    const original = download || variant === "original";
     requireInput(
         Array.isArray(ids) &&
             ids.length > 0 &&
             ids.length <= 100 &&
             ids.every(validId) &&
-            ["320", "1280", "original"].includes(variant),
+            (download
+                ? ids.length === 1
+                : ["320", "1280", "original"].includes(variant)),
     );
     const rows = await many(
         c,
@@ -37,16 +42,14 @@ async function signedReads(c, body) {
     const urls = {};
     for (const id of new Set(ids)) {
         const media = decode(rows.get("MEDIA#" + id), c);
-        if (
-            variant !== "original" &&
-            media.thumbnails[variant]?.status !== "ready"
-        )
+        if (!original && media.thumbnails[variant]?.status !== "ready")
             continue;
-        const path =
-            variant === "original"
-                ? "media/" + id
-                : "thumbnails/v1/" + id + "/" + variant + ".webp";
-        urls[id] = await c.sign({ Bucket: c.bucket, Key: c.root + path });
+        const path = original
+            ? "media/" + id
+            : "thumbnails/v1/" + id + "/" + variant + ".webp";
+        const input = { Bucket: c.bucket, Key: c.root + path };
+        if (download) input.ResponseContentDisposition = attachment(media);
+        urls[id] = await c.sign(input);
     }
     return { urls, expiresIn };
 }
@@ -84,6 +87,7 @@ async function route(c, event, sequence) {
                     "edit",
                     "batches",
                     "media-urls",
+                    "download-original",
                     capability,
                 ],
             };
@@ -107,8 +111,11 @@ async function route(c, event, sequence) {
     }
     if (method === "PATCH" && match) return patchMedia(c, match[1], body);
     if (method === "POST" && path === "/v2/batches") return batch(c, body);
-    if (method === "POST" && path === "/v2/media-urls")
+    if (method === "POST" && path === "/v2/media-urls") {
+        if (body.variant === "download")
+            requireInput(input.catalogId && input.generation);
         return signedReads(c, body);
+    }
     throw new GalleryError(400, "Check the gallery route and method.");
 }
 

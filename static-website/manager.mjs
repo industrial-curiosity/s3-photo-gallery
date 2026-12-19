@@ -1,3 +1,4 @@
+import { dateFilters } from "./manager-calendar.mjs";
 import { videoLengths } from "./manager-duration.mjs";
 import { linked, linkChanges } from "./manager-duplicates.mjs";
 import { get as readLocal, saveLinks } from "./storage.mjs";
@@ -53,6 +54,7 @@ export function mount(
         duplicateKey,
         preview,
         original,
+        download,
         save,
         current,
         namespace = libraryId,
@@ -91,7 +93,7 @@ export function mount(
  <select name="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
  <details><summary>Filters &amp; sort</summary>
  <div class="mg-filters"><select name="category" aria-label="Category"></select><select name="tag" aria-label="Tag"></select>
- <label>From <input type="date" name="from"></label><label>To <input type="date" name="to"></label></div>
+ </div>
  <div class="mg-sort"></div></details></div>
  <div class="mg-count"></div><div class="mg-selection"></div><nav></nav><div class="mg-grid" tabindex="0"></div><nav></nav><footer><output role="status"></output></footer>`;
     const get = (selector) => root.querySelector(selector);
@@ -206,6 +208,7 @@ export function mount(
                     : el.value,
             );
     }
+    const setBounds = dateFilters(get(".mg-filters"), view, change);
     function sortControls() {
         const row = get(".mg-sort");
         row.replaceChildren();
@@ -302,14 +305,12 @@ export function mount(
         if (loadingLinks && view.status === "duplicates") return;
         indexed = complete;
         historyButtons();
+        resultsComplete = complete;
         ids = data.ids;
         labels = data.labels;
         view.album = data.album;
         choices("album", "All albums", data.albums);
-        for (const el of root.querySelectorAll("input[type=date]")) {
-            el.min = data.min;
-            el.max = data.max;
-        }
+        setBounds(data.min, data.max);
         get(".mg-count").textContent =
             (complete ? "" : "Partial results · ") +
             ids.length +
@@ -331,7 +332,7 @@ export function mount(
             selection.reconcile(result);
             rememberSelection();
         }
-        draw(view.start, view.scroll);
+        draw(view.start, view.scroll, undefined, true);
     };
     worker.onerror = () => {
         notice.textContent = "Search unavailable. Reload to retry.";
@@ -430,6 +431,33 @@ export function mount(
     }
     media.original = original;
     let releases = [];
+    let displayed = page(0, sizes[view.size], 1, 0, view.fixed);
+    let resultsComplete = false;
+    if (download)
+        media.download = (id, output) => {
+            async function run() {
+                output.replaceChildren();
+                try {
+                    const url = await download(id);
+                    if (disposed || !output.isConnected) return;
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.referrerPolicy = "no-referrer";
+                    link.click();
+                } catch {
+                    if (disposed || !output.isConnected) return;
+                    output.replaceChildren(
+                        navigator.onLine
+                            ? "Could not prepare the original. "
+                            : "Offline. Reconnect to download. ",
+                        button("Retry download", run),
+                    );
+                }
+            }
+            return run;
+        };
     function open(index, full = false) {
         const item = records.get(ids[index]);
         if (!item) return;
@@ -440,7 +468,10 @@ export function mount(
             return (full) => {
                 const next = ids.indexOf(id);
                 if (next < 0) return;
-                if (next < view.start || next >= view.start + releases.length)
+                if (
+                    next < displayed.start ||
+                    next >= displayed.start + releases.length
+                )
                     draw(next);
                 open(next, full);
             };
@@ -462,7 +493,10 @@ export function mount(
     }
     function selectedControls() {
         const bar = get(".mg-selection");
-        const here = ids.slice(view.start, view.start + releases.length);
+        const here = ids.slice(
+            displayed.start,
+            displayed.start + releases.length,
+        );
         const all = here.length && here.every((id) => selection.has(id));
         const selectedItems = () =>
             selection
@@ -475,7 +509,7 @@ export function mount(
                 (event) => {
                     event.currentTarget.blur();
                     notice.textContent =
-                        selection.toggle(here, !all, view.start) ?? "";
+                        selection.toggle(here, !all, displayed.start) ?? "";
                     syncSelection();
                 },
                 !here.length,
@@ -485,7 +519,7 @@ export function mount(
         if (indexed && ids.length > releases.length && !selection.frozen)
             bar.append(
                 button("Select all matching items (" + ids.length + ")", () => {
-                    selection.capture(ids, view.start);
+                    selection.capture(ids, displayed.start);
                     syncSelection();
                 }),
             );
@@ -571,13 +605,13 @@ export function mount(
             );
     }
     function toggle(id, on, output = notice) {
-        output.textContent = selection.toggle([id], on, view.start) ?? "";
+        output.textContent = selection.toggle([id], on, displayed.start) ?? "";
     }
     function deselect(items) {
         selection.toggle(
             items.map((item) => item.id),
             false,
-            view.start,
+            displayed.start,
         );
         syncSelection();
     }
@@ -619,6 +653,7 @@ export function mount(
                     },
                 ]),
             (cloudTrashed) => commit([{ item, patch: { cloudTrashed } }]),
+            media.download?.(item.id, notice),
         );
         const expand = icon(
             button("", () => open(index, true)),
@@ -628,6 +663,7 @@ export function mount(
         el.append(thumb, box, caption, menu, expand);
         const releaseLength = item.kind === "video" && showLength(el, item);
         releases.push(() => {
+            menu.open = false;
             releasePreview();
             if (releaseLength) releaseLength();
         });
@@ -650,16 +686,18 @@ export function mount(
             ),
         );
     }
-    function draw(position, scroll = 0, anchor) {
+    function draw(position, scroll = 0, anchor, automatic = false) {
         const columns = columnCount();
-        const { start, last, limit } = page(
+        displayed = page(
             ids.length,
             sizes[view.size],
             columns,
             position,
             view.fixed,
         );
-        if (complete) view.start = start;
+        const { start, limit } = displayed;
+        // A newer, complete snapshot can still be waiting for its worker reply.
+        if (!automatic || resultsComplete) view.start = start;
         grid.style.gridTemplateColumns =
             "repeat(" + columns + ", minmax(0,1fr))";
         releases.forEach((fn) => fn());
@@ -682,90 +720,145 @@ export function mount(
         grid.scrollTop = scroll || 0;
         view.scroll = grid.scrollTop;
         selectedControls();
-        function resizePage(field, value) {
-            const top = grid.getBoundingClientRect().top;
-            const first = [...grid.children].findIndex(
-                (card) => card.getBoundingClientRect().bottom > top,
-            );
-            const anchor = start + Math.max(0, first);
-            view[field] = value;
-            const next = page(
-                ids.length,
-                sizes[view.size],
-                columnCount(),
-                start,
-                view.fixed,
-            );
-            draw(Math.floor(anchor / next.limit) * next.limit, 0, anchor);
-        }
-        for (const nav of root.querySelectorAll("nav")) {
-            const number = document.createElement("input");
-            number.type = "number";
-            number.min = 1;
-            number.max = last + 1;
-            number.value = start + 1;
-            number.setAttribute("aria-label", "Jump to position");
-            number.onkeydown = (e) => {
-                if (e.key === "Enter" && number.checkValidity() && number.value)
-                    draw(Number(number.value) - 1);
-            };
-            const range = number.cloneNode();
-            range.type = "range";
-            range.disabled = !last;
-            range.setAttribute("aria-label", "Position");
-            range.onchange = () => draw(Number(range.value) - 1);
-            const size = document.createElement("select");
-            size.setAttribute("aria-label", "Thumbnail size");
-            options(
-                size,
-                Object.keys(sizes).map((k) => [k, k]),
-                view.size,
-                (v) => resizePage("size", v),
-            );
-            const perPage = document.createElement("select");
-            perPage.setAttribute("aria-label", "Items per page");
-            options(
-                perPage,
-                [[0, "Auto"], ...pageSizes.map((n) => [n, n])],
-                view.fixed,
-                (value) => resizePage("fixed", Number(value)),
-            );
-            const label = document.createElement("label");
-            label.append("Per page ", perPage);
-            const previous = button(
-                "Previous",
-                () =>
-                    draw(
-                        start === last
-                            ? Math.floor((start - 1) / limit) * limit
-                            : start - limit,
-                    ),
-                !start,
-            );
-            previous.className = "mg-previous";
-            const next = button(
-                "Next",
-                () => draw(start + limit),
-                start === last,
-            );
-            next.className = "mg-next";
-            nav.replaceChildren(
-                button("First", () => draw(0), !start),
-                previous,
-                number,
-                "– " + Math.min(ids.length, start + limit),
-                range,
-                next,
-                button("Last", () => draw(last), start === last),
-                size,
-                label,
-            );
-        }
+        for (const update of pagers) update();
         remember();
     }
+    function resizePage(field, value) {
+        const { start } = displayed;
+        const top = grid.getBoundingClientRect().top;
+        const first = [...grid.children].findIndex(
+            (card) => card.getBoundingClientRect().bottom > top,
+        );
+        const anchor = start + Math.max(0, first);
+        view[field] = value;
+        const next = page(
+            ids.length,
+            sizes[view.size],
+            columnCount(),
+            start,
+            view.fixed,
+        );
+        draw(Math.floor(anchor / next.limit) * next.limit, 0, anchor);
+    }
+    function pager(nav) {
+        const number = document.createElement("input");
+        number.type = "number";
+        number.min = 1;
+        number.setAttribute("aria-label", "Jump to position");
+        number.onkeydown = (e) => {
+            if (e.key === "Enter" && number.checkValidity() && number.value) {
+                editing = false;
+                draw(Number(number.value) - 1);
+            }
+        };
+        const range = number.cloneNode();
+        range.type = "range";
+        let sliding = false;
+        range.oninput = () => (sliding = true);
+        range.onpointercancel = () => (sliding = false);
+        range.setAttribute("aria-label", "Position");
+        range.onchange = () => {
+            sliding = false;
+            draw(Number(range.value) - 1);
+        };
+        const size = document.createElement("select");
+        size.setAttribute("aria-label", "Thumbnail size");
+        options(
+            size,
+            Object.keys(sizes).map((k) => [k, k]),
+            view.size,
+            (v) => resizePage("size", v),
+        );
+        const perPage = document.createElement("select");
+        perPage.setAttribute("aria-label", "Items per page");
+        options(
+            perPage,
+            [[0, "Auto"], ...pageSizes.map((n) => [n, n])],
+            view.fixed,
+            (value) => resizePage("fixed", Number(value)),
+        );
+        const label = document.createElement("label");
+        label.append("Per page ", perPage);
+        const first = button("First", () => draw(0));
+        const previous = button("Previous", () => {
+            const { start, last, limit } = displayed;
+            draw(
+                start === last
+                    ? Math.floor((start - 1) / limit) * limit
+                    : start - limit,
+            );
+        });
+        previous.className = "mg-previous";
+        const next = button("Next", () =>
+            draw(displayed.start + displayed.limit),
+        );
+        next.className = "mg-next";
+        const end = document.createTextNode("");
+        const final = button("Last", () => draw(displayed.last));
+        nav.append(
+            first,
+            previous,
+            number,
+            end,
+            range,
+            next,
+            final,
+            size,
+            label,
+        );
+        let editing = false;
+        number.oninput = () => (editing = true);
+        number.onblur = () => {
+            editing = false;
+            number.value = displayed.start + 1;
+        };
+        return () => {
+            const { start, last, limit } = displayed;
+            first.disabled = previous.disabled = !start;
+            final.disabled = next.disabled = start === last;
+            range.disabled = !last;
+            number.max = range.max = last + 1;
+            if (!editing) number.value = start + 1;
+            if (!sliding) range.value = start + 1;
+            end.data = "– " + Math.min(ids.length, start + limit);
+            size.value = view.size;
+            perPage.value = view.fixed;
+        };
+    }
+    const pagers = [...root.querySelectorAll("nav")].map(pager);
     const resize = new ResizeObserver(() => {
-        if (ids.length && ids.every((id) => records.has(id)))
-            draw(view.start, grid.scrollTop);
+        if (!ids.length || !ids.every((id) => records.has(id))) return;
+        const columns = columnCount();
+        const next = page(
+            ids.length,
+            sizes[view.size],
+            columns,
+            view.start,
+            view.fixed,
+        );
+        if (
+            next.start === displayed.start &&
+            Math.min(ids.length, next.limit) === releases.length
+        ) {
+            displayed = next;
+            grid.style.gridTemplateColumns =
+                "repeat(" + columns + ", minmax(0,1fr))";
+            return;
+        }
+        const open = grid.querySelector(".mg-menu[open]");
+        const id = open?.closest("article").querySelector("input").value;
+        const focus = open?.querySelector(":focus")?.title;
+        draw(view.start, grid.scrollTop, undefined, true);
+        if (!id) return;
+        const card = grid.children[ids.indexOf(id) - displayed.start];
+        const menu = card?.querySelector(".mg-menu");
+        if (menu) {
+            menu.open = true;
+            const control = [...menu.querySelectorAll(".mg-icon")].find(
+                (button) => button.title === focus,
+            );
+            (control ?? menu.firstChild).focus();
+        }
     });
     resize.observe(grid);
     const back = button("Undo", () => replay(undo, redo)),
@@ -1147,7 +1240,7 @@ export function mount(
                     selection.toggle(
                         [...result.unchanged, ...comparison.ids],
                         false,
-                        view.start,
+                        displayed.start,
                     );
                     rememberSelection();
                     track(result.summary);

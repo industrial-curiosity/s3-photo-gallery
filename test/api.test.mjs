@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { attachment } from "../handlers/gallery/attachment.mjs";
 import { createHandler } from "../handlers/gallery/index.mjs";
 import {
     albumUnion,
@@ -162,6 +163,7 @@ function library() {
             queryStringParameters: query,
             body: JSON.stringify(body),
         });
+        assert.equal(r.headers["cache-control"], "no-store");
         return { status: r.statusCode, ...JSON.parse(r.body) };
     };
     return state;
@@ -418,6 +420,83 @@ test("640-item preflight, interrupted delivery, contention and durable replay af
     assert.equal(s.rows.get("CONTROL").sequence.N, "647");
     items[0].patch.title = "Changed";
     assert.equal((await send()).status, 409);
+});
+
+test("attachment names preserve saved days and extensions within a UTF-8 budget", () => {
+    for (const [name, title, date, expected] of [
+        [
+            "IMG.jpg",
+            " Sunset ",
+            "2024-03-15T00:15:00+02:00",
+            "20240315 Sunset.jpg",
+        ],
+        ["clip.mov", "", "0001-01-01T00:00:00Z", "clip.mov"],
+        [
+            "movie.mp4",
+            "Holiday.MP4",
+            "2020-05-06T00:00:00Z",
+            "20200506 Holiday.mp4",
+        ],
+        ["", "", undefined, id],
+        ["photo", "Dr. Sea... ", "", "Dr. Sea"],
+        ["clip.mov", "Trip.MOV.mov", "", "Trip.mov"],
+        ["clip.mov", "...", "", id + ".mov"],
+        ["a.jpg", "NUL", "", "_NUL.jpg"],
+        ["a.jpg", '雪/ש\\a\r\n"\u202e:*?', "", "雪_ש_a_______.jpg"],
+        ["a.jpg", "🌊".repeat(80), "", "🌊".repeat(49) + ".jpg"],
+    ]) {
+        const header = attachment({ id, name, title, date });
+        const match =
+            /^attachment; filename="([ -~]+)"; filename\*=UTF-8''([^ ]+)$/.exec(
+                header,
+            );
+        assert.equal(match[1], expected.replace(/[^ -~]/gu, "_"));
+        assert.equal(decodeURIComponent(match[2]), expected);
+        assert(Buffer.byteLength(expected) <= 200);
+    }
+});
+
+test("only one pinned, validated original can be signed as an attachment", async () => {
+    const s = library();
+    assert(
+        (await s.call("library")).capabilities.includes("download-original"),
+    );
+    const body = {
+        ids: [id],
+        variant: "download",
+        catalogId: env.CATALOG_ID,
+        generation: env.GENERATION,
+    };
+    const request = (extra) => s.call("media-urls", {}, { ...body, ...extra });
+    for (const extra of [
+        { catalogId: undefined },
+        { generation: undefined },
+        { ids: [] },
+        { ids: [id, id] },
+        { ids: ["../"] },
+        { key: "other" },
+        { path: "other" },
+        { filename: "other" },
+    ])
+        assert.equal((await request(extra)).status, 400);
+    for (const extra of [{ catalogId: "foreign" }, { generation: "2" }])
+        assert.equal((await request(extra)).status, 409);
+    assert.equal((await request({ ids: ["f".repeat(64)] })).status, 404);
+    assert.equal(s.signed.length, 0);
+    const response = await request();
+    assert.equal(response.status, 200);
+    assert.equal(response.expiresIn, 900);
+    assert.deepEqual(response.urls, { [id]: "signed" });
+    assert.deepEqual(s.signed, [
+        {
+            Bucket: "photos",
+            Key: config.root + "media/" + id,
+            ResponseContentDisposition: `attachment; filename="20260101 Edited & shared.heic"; filename*=UTF-8''20260101%20Edited%20%26%20shared.heic`,
+        },
+    ]);
+    s.rows.get("MEDIA#" + id).PK.S = "LIBRARY#foreign";
+    assert.equal((await request()).status, 409);
+    assert.equal(s.signed.length, 1);
 });
 
 test("signed URLs derive only from validated server paths and ready thumbnails", async () => {

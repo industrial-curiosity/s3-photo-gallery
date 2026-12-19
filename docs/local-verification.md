@@ -2,10 +2,24 @@
 
 The [AWS rehearsal](gallery-rehearsal.md) was a one-off. All routine tests use synthetic records, mock services or local CDK synthesis without AWS lookups.
 
-- Run `npm run build`, `npm test` and `npm run test:stacks` to check compilation, bundled handlers, catalog fixtures, stale GSI hits, conflict and receipt replay, and all three infrastructure layouts.
+- Run `npm run build`, `npm test` and `npm run test:stacks` to check compilation, bundled handlers, catalog fixtures, stale GSI hits, conflict and receipt replay, and all three infrastructure layouts. The stack check inspects the staged website for a single release tag, matching worker and entry files, publication order and disabled pruning.
 - Run `npm run test:browser` after installing Playwright Chromium. This uses separate browser contexts at 1280 and 390 pixels, a loopback site and a mocked owner API. It covers offline cache use, update timing, independent library choices across tab reloads, Lock, cross-tab Forget, rejected credentials, identity changes, thumbnail and editor control positions, media type filtering and restoration, centered video length at all three sizes using a local 65-second WebM, keyboard dismissal, draft prompts, failed and concurrent moves, date changes, shared and partial labels, two-click removal, failed saves, partial retries, selection restoration during indexing, undo, numbered albums, local duplicate links, original viewing, fixed page sizes, cross-page selection and the absence of publisher requests while self-hosted.
 - Run `npm run test:browser -- --measure` to add 20 desktop cold and warm single-preview trials and 20 cached page changes at each viewport width. The latter uses 50,000 synthetic items, 20 items per page and a small image preloaded into IndexedDB for the tested pages. It times Next through decoding the visible previews.
 - Run `npm run benchmark` for a separate 50,000-item local indexing, search and transfer estimate.
+
+## Automatic updates and release retention
+
+Run `npm run test:browser` to exercise failed installation and offline reopening, then simultaneous idle, editing and offline tabs. The test simulates one tab reporting offline while the others install the update. It holds a save open across the reload check and verifies the saved record and connection after reload.
+
+Run `node --test test/releases.test.mjs test/client.test.mjs` for cooldowns, paginated cleanup, abandoned uploads, invalid manifests, stale requests and partial deletion errors. Run `npm run test:stacks` to check capture before publication, cleanup afterwards, scoped permissions and API-only isolation. For an authorized read-only comparison after building, run `npx cdk diff S3PhotoGalleryStack-prod-us --method=template --no-lookups --exclusively`. Review the retention resources before deployment. A template comparison does not exercise live deletion or publication.
+
+## Navigation, dates and original downloads
+
+Run `npm run test:browser` against the packaged shell. The synthetic snapshot advances between pointer down and release, changes page bounds and restores a deeper tab position. Checks compare the rendered IDs, selection anchor and both pagers. The test reloads offline and exercises one-sided dates, calendar cancellation, keyboard selection, invalid input and original-day filtering across a UTC boundary.
+
+The same run opens thumbnail, editor and fullscreen menus in Library and Trash at 1280 × 850, 320 × 640 and 640 × 320. It checks clipping and hit targets across rotation. Fullscreen checks compare photo and video bounds with the viewport, verify aspect-ratio preservation and compare the displayed resolution with decoded dimensions. A separate mock HTTPS origin returns attachments. Chromium download events verify names and bytes for both media types. The checks cover retries, request headers, stale replies after switching libraries and connections without the capability.
+
+Run `npm run test` to verify connector rejection, pinned signing, attachment names, expiry and unchanged viewing links. Run `npm run test:stacks` to rebuild and inspect the owner bundle and check the synthesized authorizer and S3 read scope. See [rollout and rollback](operations.md#roll-out-or-reverse-download-support) before using an owner account.
 
 ## Local results on 19 December 2026
 

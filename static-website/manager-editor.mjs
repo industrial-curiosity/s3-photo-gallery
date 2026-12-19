@@ -440,6 +440,24 @@ export function edit(
         };
         const stage = panel.querySelector(".mg-stage");
         const container = stage.querySelector(".mg-media");
+        const resolution = document.createElement("small");
+        resolution.className = "mg-resolution";
+        panel.querySelector("strong").append(resolution);
+        function showResolution({ target }) {
+            const width = target.videoWidth || target.naturalWidth;
+            const height = target.videoHeight || target.naturalHeight;
+            if (width && height)
+                resolution.textContent = `Original · ${width} × ${height}`;
+        }
+        container.addEventListener("load", showResolution, true);
+        container.addEventListener("loadedmetadata", showResolution, true);
+        container.addEventListener(
+            "error",
+            () => {
+                resolution.textContent = "";
+            },
+            true,
+        );
         const release = media(container, item, true);
         panel.addEventListener("close", release);
         const expand = stage.querySelector(".mg-expand");
@@ -459,7 +477,9 @@ export function edit(
                     )
                         panel.close();
                 }),
+            media.download?.(item.id, output),
         );
+        panel.addEventListener("close", () => (menu.open = false));
         expand.before(menu);
         function expandView() {
             panel.classList.toggle("mg-full", full);

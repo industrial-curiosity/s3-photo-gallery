@@ -420,4 +420,16 @@ addEventListener("focus", () => refresh?.());
 setInterval(() => {
     if (!document.hidden) refresh?.();
 }, 60000);
-updates(el("upgrade"), () => manager?.busy() || manager?.working(), notice);
+function updateBlocked() {
+    if (manager?.busy() || manager?.working()) return true;
+    if (el("setup").hidden || el("connect").hidden) return false;
+    return Boolean(
+        el("open").disabled ||
+        el("protection").open ||
+        el("key").value ||
+        el("pass").value ||
+        protection ||
+        (!selected() && (el("label").value || el("endpoint").value)),
+    );
+}
+updates(el("upgrade"), updateBlocked, notice);

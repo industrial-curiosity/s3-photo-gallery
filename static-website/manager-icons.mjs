@@ -3,6 +3,7 @@ const paths = {
     "Exit fullscreen": "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
     "Rotate left": "M3 4v6h6M3 10a9 9 0 1 1 1 7",
     "Rotate right": "M21 4v6h-6m6 0a9 9 0 1 0-1 7",
+    "Download original": "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
     Trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7",
     Restore: "M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7m7-9v5l3 2",
     "Item actions": "M12 5v.1M12 12v.1M12 19v.1",
@@ -15,12 +16,64 @@ export function icon(control, label) {
     return control;
 }
 
-export function mediaMenu(trashed, rotate, move) {
+export function mediaMenu(trashed, rotate, move, download) {
     const menu = document.createElement("details");
     menu.className = "mg-menu";
     const summary = icon(document.createElement("summary"), "Item actions");
     const actions = document.createElement("div");
     menu.append(summary, actions);
+    function place() {
+        if (!menu.open || !menu.isConnected) return;
+        const bounds = menu
+            .closest(".mg-stage,.mg-grid")
+            .getBoundingClientRect();
+        const trigger = summary.getBoundingClientRect();
+        const left = Math.max(0, bounds.left);
+        const right = Math.min(innerWidth, bounds.right);
+        const top = Math.max(0, bounds.top);
+        const bottom = Math.min(innerHeight, bounds.bottom);
+        const below = bottom - trigger.bottom;
+        const above = trigger.top - top;
+        actions.style.maxWidth = Math.max(0, right - left) + "px";
+        actions.style.maxHeight = Math.max(0, above, below) + "px";
+        const box = actions.getBoundingClientRect();
+        const x = Math.max(left, Math.min(right, trigger.right) - box.width);
+        const y =
+            below >= box.height || below >= above
+                ? trigger.bottom
+                : trigger.top - box.height;
+        actions.style.left = x - trigger.left + "px";
+        actions.style.top = y - trigger.top + "px";
+    }
+    function fit() {
+        if (!menu.open || !menu.isConnected) return;
+        const trigger = summary.getBoundingClientRect();
+        const bounds = menu
+            .closest(".mg-stage,.mg-grid")
+            .getBoundingClientRect();
+        const top = Math.max(0, bounds.top);
+        const bottom = Math.min(innerHeight, bounds.bottom);
+        if (
+            trigger.top < top ||
+            trigger.bottom > bottom ||
+            Math.max(trigger.top - top, bottom - trigger.bottom) <
+                actions.scrollHeight
+        )
+            summary.scrollIntoView({ block: "center", inline: "nearest" });
+        place();
+    }
+    let observer;
+    menu.ontoggle = () => {
+        observer?.disconnect();
+        window.removeEventListener("resize", fit);
+        document.removeEventListener("scroll", place, true);
+        if (!menu.open || !menu.isConnected) return;
+        observer = new ResizeObserver(fit);
+        observer.observe(menu.closest(".mg-stage,.mg-grid"));
+        window.addEventListener("resize", fit);
+        document.addEventListener("scroll", place, true);
+        fit();
+    };
     function close() {
         menu.open = false;
         summary.focus({ preventScroll: true });
@@ -45,6 +98,7 @@ export function mediaMenu(trashed, rotate, move) {
     }
     action("Rotate left", () => rotate(270));
     action("Rotate right", () => rotate(90));
+    if (download) action("Download original", download);
     action(trashed ? "Restore" : "Trash", () => move(!trashed));
     return menu;
 }

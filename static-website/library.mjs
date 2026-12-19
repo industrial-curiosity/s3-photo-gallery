@@ -327,6 +327,21 @@ export function library(config, request, signal, notice) {
         }
         return result;
     }
+    async function download(id) {
+        active();
+        if (!navigator.onLine) throw Error("Offline");
+        const { urls } = await request("media-urls", {
+            ids: [id],
+            variant: "download",
+            catalogId,
+            generation,
+        });
+        active();
+        const url = new URL(urls?.[id]);
+        if (url.protocol !== "https:" || url.username || url.password)
+            throw Error("Invalid download link");
+        return url.href;
+    }
     const exclusive = (fn) =>
         navigator.locks ? navigator.locks.request(pending, fn) : fn();
     return {
@@ -339,6 +354,9 @@ export function library(config, request, signal, notice) {
         persist,
         libraryId: id,
         duplicateKey: persist ? namespace + "duplicates" : undefined,
+        download: config.capabilities?.includes("download-original")
+            ? download
+            : undefined,
         ...previews(request, namespace, signal, persist),
     };
 }

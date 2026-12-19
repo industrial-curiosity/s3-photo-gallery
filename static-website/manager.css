@@ -154,10 +154,6 @@
 .mg-duration {
     grid-row: 1 / 2;
 }
-.mg-grid .mg-menu div {
-    top: auto;
-    bottom: 0;
-}
 .mg-duration {
     position: absolute;
     bottom: 0.25rem;
@@ -176,10 +172,6 @@
     .mg-grid .mg-menu summary.mg-icon {
         width: 1.5rem;
     }
-    .mg-grid .mg-menu div {
-        right: 1.65rem;
-        bottom: -0.25rem;
-    }
     .mg-duration {
         font-size: 0.68rem;
         padding: 0 0.15rem;
@@ -196,9 +188,11 @@
 }
 .mg-menu div {
     position: absolute;
-    top: 0;
-    right: 2.15rem;
+    width: max-content;
+    box-sizing: border-box;
+    overflow: auto;
     display: grid;
+    grid-template-columns: repeat(2, 2rem);
     z-index: 1;
     padding: 0.12rem;
     background: white;
@@ -232,10 +226,6 @@
     gap: .45rem;
     white-space: nowrap;
 }
-.mg-frame .mg-menu div {
-    top: 2.25rem;
-    right: -2.5rem;
-}
 .mg :is(img, video) {
     width: 100cqw;
     height: 100cqh;
@@ -264,6 +254,15 @@
     overscroll-behavior: contain;
     padding: 0 1rem 1rem;
     overflow-wrap: anywhere;
+}
+.mg-dialog #upgrade:not([hidden]) {
+    display: block;
+    position: sticky;
+    bottom: 0;
+    z-index: 4;
+    background: inherit;
+    padding: 0.5rem;
+    pointer-events: none;
 }
 .mg-dialog::backdrop {
     background: #0c211fba;
@@ -309,19 +308,72 @@
     max-width: 100vw;
     height: 100dvh;
     max-height: 100dvh;
+    padding: 0;
+    overflow: hidden;
     border-radius: 0;
     background: #14201e;
     color: white;
 }
-.mg-dialog.mg-full[open] {
-    display: flex;
-    flex-direction: column;
-}
-.mg-full output {
-    flex: none;
-}
 .mg-full .mg-stage {
-    flex: 1;
+    position: absolute;
+    inset: 0;
+    display: block;
+    height: auto;
+    border-radius: 0;
+}
+.mg-full .mg-frame {
+    height: 100%;
+}
+.mg-full .mg-stage > button {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 1;
+    background: #102422cc;
+    font-size: 1.4rem;
+}
+.mg-full .mg-stage > button:first-child {
+    left: .25rem;
+}
+.mg-full .mg-stage > button:last-child {
+    right: .25rem;
+}
+.mg-full .mg-bar:first-child {
+    position: absolute;
+    top: .25rem;
+    left: .25rem;
+    max-width: calc(100% - 5.75rem);
+    padding: 0 .5rem 0 0;
+    background: #102422cc;
+    border-radius: .55rem;
+}
+.mg-full .mg-bar button {
+    order: -1;
+}
+.mg-full .mg-bar strong {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+.mg-dialog:not(.mg-full) .mg-resolution {
+    display: none;
+}
+.mg-resolution {
+    display: block;
+    font-weight: normal;
+}
+.mg-full output:not(:empty) {
+    position: absolute;
+    bottom: 7rem;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: 90%;
+    max-height: 35%;
+    overflow: auto;
+    padding: .5rem;
+    background: #14201ee6;
+    border-radius: .55rem;
 }
 .mg-dialog.mg-full form,
 .mg-full .mg-original {
@@ -406,4 +458,41 @@
 }
 .mg-other-tags button {
     margin: 0.3rem 0.3rem 0 0;
+}
+
+.mg-grid article:has(.mg-menu[open]) {
+    z-index: 2;
+}
+.mg-date,
+.mg-month {
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+    flex-wrap: wrap;
+}
+.mg-date input[aria-invalid="true"] {
+    border-color: #ac3224;
+    outline-color: #ac3224;
+}
+.mg .mg-calendar {
+    width: min(23rem, 96vw);
+    padding: .75rem;
+    text-align: center;
+}
+.mg-month {
+    justify-content: space-between;
+    margin-top: .5rem;
+}
+.mg-days {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: .15rem;
+    margin: .6rem 0;
+}
+.mg-days button {
+    padding: .55rem 0;
+}
+.mg-days button:focus {
+    outline: 3px solid #29938c;
+    outline-offset: -3px;
 }

@@ -65,11 +65,526 @@ async function markTest(context) {
         }),
     );
 }
+async function checkFullscreen(page) {
+    const media = page.locator(".mg-full .mg-media :is(img,video)");
+    await page.locator(".mg-full .mg-resolution").waitFor();
+    const { width, height } = page.viewportSize();
+    const box = await media.boundingBox();
+    for (const [key, expected] of Object.entries({ x: 0, y: 0, width, height }))
+        assert(
+            Math.abs(box[key] - expected) < 1,
+            "Fullscreen " +
+                key +
+                " was " +
+                box[key] +
+                " instead of " +
+                expected,
+        );
+    const dimensions = await media.evaluate((element) => {
+        const width = element.videoWidth || element.naturalWidth;
+        const height = element.videoHeight || element.naturalHeight;
+        return { width, height, fit: getComputedStyle(element).objectFit };
+    });
+    assert(dimensions.width > 0 && dimensions.height > 0);
+    assert.equal(dimensions.fit, "contain");
+    assert.equal(
+        await page.textContent(".mg-full .mg-resolution"),
+        `Original · ${dimensions.width} × ${dimensions.height}`,
+    );
+}
+
+async function checkNavigation(browser) {
+    const context = await browser.newContext({ hasTouch: true });
+    await markTest(context);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(base);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    async function setup() {
+        await page.evaluate(async () => {
+            const script = document.querySelector("script[type=module]").src;
+            const { mount } = await import(new URL("manager.mjs", script));
+            const { library } = await import(new URL("library.mjs", script));
+            const root = document.querySelector("#gallery");
+            document.querySelector("#setup").hidden = true;
+            root.hidden = false;
+            let manager, controller;
+            window.openFixture = (id, start = 0, capable = true) => {
+                controller?.abort();
+                manager?.destroy();
+                controller = new AbortController();
+                const key = "gallery.view." + id;
+                sessionStorage[key] ??= JSON.stringify({
+                    fixed: 20,
+                    start,
+                    sort: [["title", 1]],
+                    size: "Small",
+                });
+                const config = {
+                    id,
+                    catalogId: "fixture",
+                    generation: "1",
+                    capabilities: capable ? ["download-original"] : [],
+                };
+                window.requests ??= [];
+                const data = library(
+                    config,
+                    async (path, body) => {
+                        window.requests.push({ path, body });
+                        if (window.signFailure) throw Error("Unavailable");
+                        if (window.delaySign)
+                            await new Promise(
+                                (resolve) => (window.releaseSign = resolve),
+                            );
+                        const url = window.invalidLink
+                            ? "http://unsafe.invalid"
+                            : "https://media.invalid/" +
+                              body.ids[0] +
+                              "?signature=" +
+                              window.requests.length;
+                        return { urls: { [body.ids[0]]: url } };
+                    },
+                    controller.signal,
+                    () => {},
+                );
+                manager = mount(root, {
+                    ...data,
+                    preview: async () => null,
+                    original: async () => null,
+                });
+            };
+            window.publish = (
+                count,
+                complete = false,
+                dates,
+                trash = false,
+            ) => {
+                manager.update(
+                    Array.from({ length: count }, (_, i) => ({
+                        id: String(i).padStart(3, "0"),
+                        name: i ? "clip.webm" : "hill.jpg",
+                        title: String(i).padStart(3, "0"),
+                        kind: i === 1 ? "video" : "image",
+                        date: dates?.[i] ?? "2024-03-15T00:15:00+02:00",
+                        cloudTrashed: trash,
+                        size: 10,
+                        tags: [],
+                        albums: [],
+                        description: "",
+                        category: "",
+                        rotation: 0,
+                    })),
+                    complete,
+                );
+            };
+        });
+    }
+    await setup();
+    const open = (id, start) =>
+        page.evaluate((args) => window.openFixture(...args), [id, start]);
+    async function publish(count, complete = false) {
+        await page.evaluate(
+            (args) => window.publish(...args),
+            [count, complete],
+        );
+        await page.waitForFunction(
+            (expected) =>
+                document
+                    .querySelector(".mg-count")
+                    .textContent.startsWith(expected),
+            (complete ? "" : "Partial results · ") + count + " matches",
+        );
+    }
+    const ids = (start, count = 20) =>
+        Array.from({ length: count }, (_, i) =>
+            String(start + i).padStart(3, "0"),
+        );
+    const cards = page.locator("article input");
+    const visible = () =>
+        cards.evaluateAll((nodes) => nodes.map((n) => n.value));
+    async function position(start, count = 20) {
+        assert.deepEqual(await visible(), ids(start, count));
+        assert.deepEqual(
+            await page
+                .locator("nav input")
+                .evaluateAll((nodes) => nodes.map((n) => Number(n.value))),
+            Array(4).fill(start + 1),
+        );
+    }
+    await open("sync");
+    await publish(80);
+    const next = page.locator(".mg-next").first();
+    await next.hover();
+    await page.mouse.down();
+    await publish(81);
+    await page.mouse.up();
+    await position(20);
+    await publish(82);
+    await page.setViewportSize({ width: 900, height: 720 });
+    await page.locator(".mg-next").last().click();
+    await position(40);
+    await publish(83);
+    await page.locator(".mg-previous").first().click();
+    await position(20);
+    await publish(120, true);
+    await position(20);
+    await open("restore", 80);
+    await publish(40);
+    await position(20);
+    await page.getByText("Select page", { exact: true }).click();
+    const selection = (id) =>
+        page.evaluate(
+            (key) => JSON.parse(sessionStorage["gallery.selection." + key]),
+            id,
+        );
+    assert.deepEqual((await selection("restore")).ids, ids(20));
+    assert.equal((await selection("restore")).anchor, 20);
+    await publish(120, true);
+    await position(80);
+    await open("override", 80);
+    await publish(40);
+    await page.focus(".mg-grid");
+    await page.keyboard.press("ArrowLeft");
+    await publish(120, true);
+    await position(0);
+    await open("restore");
+    await publish(120, true);
+    await position(80);
+    await publish(67, true);
+    await position(47);
+    await page.locator(".mg-previous").last().click();
+    await position(40);
+    await publish(105);
+    const jump = page.getByLabel("Jump to position").first();
+    await jump.fill("31");
+    await publish(106);
+    await jump.press("Enter");
+    await position(30);
+    await page.locator("nav input[type=range]").last().press("ArrowRight");
+    await publish(107);
+    await position(31);
+    await page.getByLabel("Items per page").first().selectOption("50");
+    await publish(108);
+    await position(0, 50);
+
+    const dates = [
+        "2017-01-01T00:00:00Z",
+        "2018-04-12T00:15:00+02:00",
+        "2019-06-02T00:00:00Z",
+        "0001-01-01T00:00:00.000000000Z",
+    ];
+    async function calendar() {
+        await open("dates");
+        await page.evaluate(
+            (dates) => window.publish(dates.length, true, dates),
+            dates,
+        );
+        await page.click(".mg-tools summary");
+    }
+    const matches = async (expected) => {
+        await page.waitForFunction(
+            (n) => document.querySelectorAll("article").length === n,
+            expected.length,
+        );
+        assert.deepEqual(await visible(), expected);
+    };
+    const from = page.locator("[name=from]"),
+        to = page.locator("[name=to]");
+    const day = "2018-04-12";
+    const focusDay = async (value) => {
+        assert.equal(
+            await page.evaluate(() =>
+                document.activeElement.getAttribute("aria-label"),
+            ),
+            value,
+        );
+    };
+    const choose = (label) =>
+        page
+            .getByLabel("Choose " + label + " date", { exact: true })
+            .first()
+            .click();
+    await calendar();
+    await matches(ids(0, 4));
+    await choose("From");
+    await focusDay("2019-06-02");
+    await page.keyboard.press("Escape");
+    await from.fill("2018-02-30");
+    await from.press("Enter");
+    assert.equal(await from.getAttribute("aria-invalid"), "true");
+    await matches(ids(0, 4));
+    await from.fill(day);
+    await from.press("Enter");
+    await matches(["001", "002"]);
+    await cards.first().check();
+    await choose("To");
+    await focusDay(day);
+    await page.keyboard.press("ArrowDown");
+    await focusDay("2018-04-19");
+    await page.keyboard.press("PageUp");
+    await focusDay("2018-03-19");
+    await page.getByLabel("Next year").click();
+    await focusDay("2019-03-19");
+    await page
+        .locator(".mg-calendar")
+        .getByText("Cancel", { exact: true })
+        .click();
+    assert.equal(await to.inputValue(), "");
+    assert(await cards.first().isChecked());
+    await context.setOffline(true);
+    await page.reload();
+    await setup();
+    await calendar();
+    await matches(["001", "002"]);
+    assert.equal(await to.inputValue(), "");
+    await choose("To");
+    await focusDay(day);
+    await page.keyboard.press("Space");
+    await matches(["001"]);
+    await page.getByLabel("Clear From date").click();
+    await matches(["000", "001"]);
+    await choose("From");
+    await focusDay(day);
+    await page.keyboard.press("Enter");
+    await matches(["001"]);
+    await to.fill("2019-06-02");
+    await to.press("Tab");
+    await matches(["001", "002"]);
+    await choose("From");
+    await focusDay(day);
+    await page.mouse.click(2, 2);
+    await page.getByLabel("Clear From date").click();
+    await choose("From");
+    await focusDay("2019-06-02");
+    await page.keyboard.press("Escape");
+    await context.setOffline(false);
+    await checkMenus(page, context);
+    assert.deepEqual(errors, []);
+    await context.close();
+}
+
+async function checkMenus(page, context) {
+    const photos = readFileSync("static-website/icon.svg");
+    const video = readFileSync("test/fixtures/65-seconds.webm");
+    const received = [];
+    await context.route("https://media.invalid/**", async (route) => {
+        const request = route.request();
+        const headers = await request.allHeaders();
+        assert(!headers.authorization && !headers.referer && !headers.cookie);
+        received.push(request.url());
+        const clip = new URL(request.url()).pathname === "/001";
+        await route.fulfill({
+            body: clip ? video : photos,
+            contentType: "application/octet-stream",
+            headers: {
+                "Content-Disposition":
+                    'attachment; filename="' +
+                    (clip ? "001.webm" : "20240315 000.jpg") +
+                    '"',
+            },
+        });
+    });
+    const trigger = page.locator("article .mg-menu summary").first();
+    const editor = page.locator("dialog .mg-menu summary");
+    const download = page.locator(
+        '.mg-menu[open] [aria-label="Download original"]',
+    );
+    const requests = () => page.evaluate(() => window.requests);
+    async function transfer(control, filename, bytes) {
+        const event = page.waitForEvent("download");
+        await control.tap();
+        const file = await event;
+        assert.equal(file.suggestedFilename(), filename);
+        assert.deepEqual(readFileSync(await file.path()), bytes);
+    }
+    async function checkBounds(trash) {
+        const menu = page.locator(".mg-menu[open]");
+        await menu.locator("button").first().waitFor();
+        await page.evaluate(
+            () =>
+                new Promise((resolve) =>
+                    requestAnimationFrame(() =>
+                        requestAnimationFrame(() => resolve()),
+                    ),
+                ),
+        );
+        const controls = await menu.evaluate((el) => {
+            const bounds = el
+                .closest(".mg-stage,.mg-grid")
+                .getBoundingClientRect();
+            return [...el.querySelectorAll("button")].map((button) => {
+                const box = button.getBoundingClientRect();
+                return {
+                    label: button.title,
+                    visible:
+                        box.width > 0 &&
+                        box.height > 0 &&
+                        box.top >= Math.max(0, bounds.top) - 1 &&
+                        box.left >= Math.max(0, bounds.left) - 1 &&
+                        box.bottom <=
+                            Math.min(innerHeight, bounds.bottom) + 1 &&
+                        box.right <= Math.min(innerWidth, bounds.right) + 1 &&
+                        button.contains(
+                            document.elementFromPoint(
+                                box.x + box.width / 2,
+                                box.y + box.height / 2,
+                            ),
+                        ),
+                };
+            });
+        });
+        if (controls.some((control) => !control.visible))
+            console.error(
+                "Menu clipping",
+                await menu.evaluate((el) => ({
+                    viewport: [innerWidth, innerHeight],
+                    container: el
+                        .closest(".mg-stage,.mg-grid")
+                        .getBoundingClientRect()
+                        .toJSON(),
+                    trigger: el.firstChild.getBoundingClientRect().toJSON(),
+                    actions: el.lastChild.getBoundingClientRect().toJSON(),
+                })),
+            );
+        assert.deepEqual(
+            controls,
+            [
+                "Rotate left",
+                "Rotate right",
+                "Download original",
+                trash ? "Restore" : "Trash",
+            ].map((label) => ({ label, visible: true })),
+        );
+    }
+    async function dismiss(control) {
+        await page.keyboard.press("Escape");
+        assert(await control.evaluate((el) => el === document.activeElement));
+    }
+    const portrait = { width: 320, height: 640 },
+        landscape = { width: 640, height: 320 };
+    for (const trash of [false, true]) {
+        await page.evaluate((trash) => {
+            window.openFixture(trash ? "trash" : "actions");
+            window.publish(2, true, undefined, trash);
+        }, trash);
+        if (trash) await page.selectOption("[name=status]", "trash");
+        await trigger.waitFor();
+        for (const viewport of [
+            { width: 1280, height: 850 },
+            portrait,
+            landscape,
+        ]) {
+            await page.setViewportSize(viewport);
+            await trigger.tap();
+            await checkBounds(trash);
+            if (viewport === portrait) {
+                await page.setViewportSize(landscape);
+                await checkBounds(trash);
+                await page.setViewportSize(portrait);
+                await checkBounds(trash);
+            }
+            await dismiss(trigger);
+            await page.click("article > button:first-child");
+            await editor.press("Enter");
+            await checkBounds(trash);
+            await dismiss(editor);
+            await page.click("dialog .mg-expand");
+            await editor.tap();
+            await checkBounds(trash);
+            if (viewport === portrait) {
+                await page.setViewportSize(landscape);
+                await checkBounds(trash);
+            }
+            await dismiss(editor);
+            await page.keyboard.press("Escape");
+            await page
+                .locator("#gallery dialog")
+                .waitFor({ state: "detached" });
+        }
+    }
+    assert.deepEqual(await requests(), []);
+    await page.setViewportSize(portrait);
+    await page.locator("article .mg-menu summary").last().tap();
+    await transfer(download, "001.webm", video);
+    await page.locator("article input").first().check();
+    await page.click("article > button:first-child");
+    await page.fill("dialog [name=title]", "Unsaved title");
+    await page.click("dialog .mg-expand");
+    await context.setOffline(true);
+    await editor.tap();
+    await download.tap();
+    await page.waitForSelector('dialog output:text("Offline")');
+    assert.equal((await requests()).length, 1);
+    await context.setOffline(false);
+    const retry = page.getByText("Retry download", { exact: true });
+    await page.evaluate(() => (window.signFailure = true));
+    await retry.click();
+    await page.evaluate(() => {
+        window.signFailure = false;
+        window.invalidLink = true;
+    });
+    await retry.click();
+    assert.equal(received.length, 1);
+    await page.evaluate(() => (window.invalidLink = false));
+    await transfer(retry, "20240315 000.jpg", photos);
+    await page.click("dialog .mg-expand");
+    assert.equal(await page.inputValue("dialog [name=title]"), "Unsaved title");
+    assert(await page.locator(".mg-original input").isChecked());
+    assert(await page.getByText("Undo", { exact: true }).isDisabled());
+    assert.equal(await page.inputValue("[name=status]"), "trash");
+    const signed = await requests();
+    assert.deepEqual(
+        signed,
+        ["001", "000", "000", "000"].map((id) => ({
+            path: "media-urls",
+            body: {
+                ids: [id],
+                variant: "download",
+                catalogId: "fixture",
+                generation: "1",
+            },
+        })),
+    );
+    assert.equal(received.length, 2);
+    assert(
+        await page.evaluate(async () => {
+            const cache = await caches.match(
+                "https://media.invalid/000?signature=4",
+            );
+            return (
+                !cache &&
+                !JSON.stringify([localStorage, sessionStorage]).includes(
+                    "media.invalid",
+                )
+            );
+        }),
+    );
+    await page.fill("dialog [name=title]", "000");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => (window.delaySign = true));
+    await trigger.tap();
+    await download.tap();
+    await page.waitForFunction(() => Boolean(window.releaseSign));
+    await page.evaluate(() => {
+        window.openFixture("old", 0, false);
+        window.publish(1, true);
+        window.releaseSign();
+    });
+    await trigger.tap();
+    assert.equal(await download.count(), 0);
+    assert.equal(await page.locator(".mg-menu[open] button").count(), 3);
+    assert.equal(received.length, 2);
+    assert.equal((await requests()).length, 5);
+}
+
 let browser;
 try {
     browser = await chromium.launch();
-    const hosted = await browser.newPage();
-    await markTest(hosted);
+    const hostedContext = await browser.newContext();
+    await markTest(hostedContext);
+    const hosted = await hostedContext.newPage();
     hosted.setDefaultTimeout(8000);
     await hosted.goto(base);
     await hosted.waitForFunction(() => navigator.serviceWorker.controller);
@@ -113,10 +628,114 @@ try {
     await hosted.reload();
     assert.equal(await hosted.title(), "Old Gallery");
     assert(await hosted.isHidden("#trust"));
-    await hosted.context().setOffline(false);
-    await update();
-    await hosted.waitForSelector("#upgrade");
-    await Promise.all([hosted.waitForEvent("load"), hosted.click("#upgrade")]);
+    servedTag = previous;
+    await hostedContext.setOffline(false);
+    const editing = await hostedContext.newPage();
+    editing.setDefaultTimeout(8000);
+    const record = {
+        id: "1".repeat(64),
+        title: "Before",
+        name: "source.jpg",
+        kind: "image",
+        revision: "first",
+        sequence: "1",
+        size: 42,
+        tags: [],
+        albums: [],
+        category: "",
+        description: "",
+        date: "2024-01-01T00:00:00Z",
+        thumbnails: {},
+    };
+    let finishSave;
+    const holdSave = new Promise((resolve) => (finishSave = resolve));
+    await editing.route("https://updates.invalid/**", async (route) => {
+        const request = route.request();
+        if (request.method() === "PATCH") {
+            await holdSave;
+            Object.assign(record, request.postDataJSON().patch, {
+                revision: "second",
+            });
+        }
+        await route.fulfill({
+            headers: { "Access-Control-Allow-Origin": base },
+            json: {
+                library: "test",
+                catalogId: "local",
+                generation: "1",
+                sequence: "1",
+                items: request.url().includes("/changes") ? [] : [record],
+                cursor: null,
+                categories: [],
+                media: record,
+                urls: {},
+            },
+        });
+    });
+    await editing.goto(base);
+    await waitForVersion(editing, previous);
+    await editing.fill("#label", "Update fixture");
+    await editing.fill("#endpoint", "https://updates.invalid");
+    await editing.fill("#key", "test");
+    await editing.uncheck("#cache");
+    await editing.click("#open");
+    await editing.waitForSelector(
+        '.mg-count:text("1 matches"):not(:text("Partial"))',
+    );
+    await editing.click('[aria-label="Edit Before"]');
+    await editing.fill("dialog [name=title]", "After");
+    const offlineTab = await hostedContext.newPage();
+    offlineTab.setDefaultTimeout(8000);
+    await offlineTab.goto(base);
+    await waitForVersion(offlineTab, previous);
+    // Other tabs in the same worker scope must stay online to install the build.
+    await offlineTab.evaluate(() =>
+        Object.defineProperty(navigator, "onLine", {
+            configurable: true,
+            value: false,
+        }),
+    );
+    await hosted.evaluate(async () => {
+        const storage = await import(
+            new URL(
+                "storage.mjs",
+                document.querySelector("script[type=module]").src,
+            )
+        );
+        await storage.put("lastAttempt", Date.now() - 60000);
+    });
+    servedTag = tag;
+    const refreshed = hosted.waitForEvent("load");
+    await hosted.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await refreshed;
+    await editing.waitForSelector("dialog #upgrade");
+    await waitForVersion(offlineTab, tag);
+    assert.equal(await offlineTab.title(), "Old Gallery");
+    const onlineReload = offlineTab.waitForEvent("load");
+    await offlineTab.evaluate(() => {
+        delete navigator.onLine;
+        dispatchEvent(new Event("online"));
+    });
+    await onlineReload;
+    await waitForVersion(offlineTab, tag);
+    assert.equal(await offlineTab.title(), "S3 Photo Gallery");
+    await offlineTab.close();
+    assert.equal(await editing.title(), "Old Gallery");
+    assert.equal(await editing.inputValue("dialog [name=title]"), "After");
+    const patchStarted = editing.waitForRequest((r) => r.method() === "PATCH");
+    await editing.click("dialog .mg-primary");
+    await patchStarted;
+    await editing.waitForTimeout(650);
+    assert.equal(await editing.title(), "Old Gallery");
+    assert.equal(await editing.inputValue("dialog [name=title]"), "After");
+    const savedReload = editing.waitForEvent("load");
+    finishSave();
+    await savedReload;
+    await waitForVersion(editing, tag);
+    await editing.waitForSelector('[aria-label="Edit After"]');
+    assert.equal(await editing.title(), "S3 Photo Gallery");
+    assert(await editing.isHidden("#upgrade"));
+    await editing.close();
     await waitForVersion(hosted, tag);
     assert.equal(await hosted.title(), "S3 Photo Gallery");
     assert(await hosted.isHidden("#trust"));
@@ -129,7 +748,7 @@ try {
     await hosted.waitForSelector("#saved");
     assert.equal(await hosted.title(), "S3 Photo Gallery");
     assert(await hosted.isHidden("#trust"));
-    await hosted.close();
+    await hostedContext.close();
 
     // A normal reload picks up a newer entry even during the background cooldown.
     servedTag = previous;
@@ -147,6 +766,7 @@ try {
     assert(await fresh.isHidden("#trust"));
     await fresh.close();
     hostedMode = false;
+    await checkNavigation(browser);
     for (const width of [1280, 390]) {
         const context = await browser.newContext({
             viewport: { width, height: 850 },
@@ -237,7 +857,9 @@ try {
                 });
             if (path.endsWith("/library"))
                 return respond({
-                    capabilities: oldApi ? [] : ["storage-usage"],
+                    capabilities: oldApi
+                        ? []
+                        : ["storage-usage", "download-original"],
                 });
             if (path.endsWith("/storage-usage")) {
                 usageRequests++;
@@ -386,6 +1008,12 @@ try {
                 .textContent.startsWith("1 matches"),
         );
         assert.equal(originals, 0);
+        assert.equal(
+            await page
+                .locator('article [aria-label="Download original"]')
+                .count(),
+            1,
+        );
         await page.waitForSelector('#usage button:text-is("1 GB")');
         if (width === 390) await page.tap("#usage button");
         else await page.focus("#usage button");
@@ -419,6 +1047,7 @@ try {
         await page.click('article [aria-label="View fullscreen"] svg');
         await page.waitForSelector("dialog.mg-full");
         await checkOriginal();
+        await checkFullscreen(page);
         assert.equal(originals, 1);
         await page.keyboard.press("Escape");
         await page.click('[aria-label="Edit Hilltop"]');
@@ -565,6 +1194,13 @@ try {
             "Work",
         );
         assert(await page.isHidden("#usage"));
+        await page.waitForSelector("article summary");
+        assert.equal(
+            await page
+                .locator('article [aria-label="Download original"]')
+                .count(),
+            0,
+        );
         oldApi = false;
         await other.reload();
         await other.waitForSelector("#libraries");
@@ -1298,6 +1934,7 @@ try {
             v.volume = 0.4;
         });
         await page.click("dialog .mg-expand");
+        await checkFullscreen(page);
         await page.focus("dialog video");
         await page.keyboard.down("Space");
         await page.keyboard.down("Space");
@@ -1318,6 +1955,7 @@ try {
         await page.keyboard.press("Escape");
         await page.click("article .mg-expand");
         await playing();
+        await checkFullscreen(page);
         await page
             .locator("dialog video")
             .evaluate((v) => v.dispatchEvent(new Event("error")));
@@ -1392,6 +2030,8 @@ try {
         await playing();
         await page.keyboard.press("Escape");
         await type.selectOption("image");
+        // Trial 0 is present before and after the asynchronous filter.
+        await page.waitForSelector(".mg-selection:not([inert])");
         await page.waitForSelector('[aria-label="Edit Trial 0"]');
         assert.equal(await page.locator(".mg-duration").count(), 0);
         assert.equal(
@@ -1463,6 +2103,10 @@ try {
         for (const key of ["x", "y", "width", "height"])
             assert(Math.abs(frame[key] - rotated[key]) < 1, key);
         await page.click('dialog [aria-label="View fullscreen"]');
+        await checkFullscreen(page);
+        await page.setViewportSize({ width: 640, height: 320 });
+        await checkFullscreen(page);
+        await page.setViewportSize({ width, height: 850 });
         await page.keyboard.press("ArrowRight");
         await page.waitForSelector('dialog.mg-full[aria-label="Trial 1"]');
         await page.waitForSelector(

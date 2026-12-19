@@ -9,6 +9,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
+const packaged = await import("../.gallery-build/api/index.js");
+assert.equal(typeof packaged.default.handler, "function");
+assert(
+    readFileSync(".gallery-build/api/index.js", "utf8").includes(
+        "download-original",
+    ),
+);
 const dir = mkdtempSync(join(tmpdir(), "gallery-stacks-"));
 const config = join(dir, "test.json");
 const api = {
@@ -79,6 +86,101 @@ try {
     }
     const cert = templateFor("Cert-prod-us");
     const site = templateFor("prod-us");
+    function stagedWebsiteFiles(resource) {
+        assert.equal(resource.Properties.Prune, false);
+        const keys = resource.Properties.SourceObjectKeys;
+        assert.equal(keys.length, 1);
+        return join(dir, "publisher", "asset." + keys[0].replace(/\.zip$/, ""));
+    }
+    const deployments = Object.entries(site.Resources).filter(
+        ([, resource]) => resource.Type === "Custom::CDKBucketDeployment",
+    );
+    assert.equal(deployments.length, 2);
+    const [assetsId, assets] = deployments.find(([id]) =>
+        id.startsWith("Assets"),
+    );
+    const [, release] = deployments.find(([id]) => id.startsWith("Release"));
+    assert(release.DependsOn.includes(assetsId));
+    function verifyRetention(template) {
+        const resources = Object.entries(template.Resources);
+        const byType = (type) => resources.find(([, r]) => r.Type === type);
+        const [captureId, capture] = byType("Custom::GalleryPreviousRelease");
+        const [, cleanup] = byType("Custom::GalleryRetainReleases");
+        const [entryId, deployment] = resources.find(
+            ([id, r]) =>
+                id.startsWith("Release") &&
+                r.Type === "Custom::CDKBucketDeployment",
+        );
+        assert(deployment.DependsOn.includes(captureId));
+        assert(cleanup.DependsOn.includes(entryId));
+        assert.equal(capture.Properties.Tag, tag);
+        assert.equal(cleanup.Properties.Tag, tag);
+        assert.deepEqual(cleanup.Properties.Previous, {
+            "Fn::GetAtt": [captureId, "Previous"],
+        });
+        const [bucketId, bucket] = byType("AWS::S3::Bucket");
+        assert(!bucket.Properties.LifecycleConfiguration);
+        const [, fn] = resources.find(
+            ([, r]) => r.Properties?.Environment?.Variables?.WEBSITE_BUCKET,
+        );
+        assert.deepEqual(fn.Properties.Environment.Variables.WEBSITE_BUCKET, {
+            Ref: bucketId,
+        });
+        const policy = resources.find(
+            ([id, r]) =>
+                id.startsWith("WebsiteReleases") &&
+                r.Type === "AWS::IAM::Policy",
+        )[1];
+        const statements = policy.Properties.PolicyDocument.Statement;
+        assert.deepEqual(statements.map((s) => s.Action).sort(), [
+            "s3:DeleteObject",
+            "s3:GetObject",
+            "s3:ListBucket",
+        ]);
+        const statement = (action) =>
+            statements.find((s) => s.Action === action);
+        const arn = { "Fn::GetAtt": [bucketId, "Arn"] };
+        assert.deepEqual(statement("s3:ListBucket").Resource, arn);
+        assert.deepEqual(
+            statement("s3:ListBucket").Condition.StringEquals["s3:prefix"],
+            ["release.json", "v/", "sw-"],
+        );
+        const key = (path) => ({ "Fn::Join": ["", [arn, "/" + path]] });
+        assert.deepEqual(
+            statement("s3:GetObject").Resource,
+            key("release.json"),
+        );
+        assert.deepEqual(
+            new Set(statement("s3:DeleteObject").Resource),
+            new Set([key("v/*/*"), key("sw-*.js")]),
+        );
+    }
+    const staged = stagedWebsiteFiles(assets);
+    const entry = stagedWebsiteFiles(release);
+    assert.deepEqual(readdirSync(entry).sort(), [
+        "index.html",
+        "release.json",
+        "sw.js",
+    ]);
+    const { tag } = JSON.parse(readFileSync(join(entry, "release.json")));
+    verifyRetention(site);
+    const worker = "sw-" + tag + ".js";
+    assert.deepEqual(readdirSync(staged).sort(), [worker, "v"]);
+    assert.deepEqual(readdirSync(join(staged, "v")), [tag]);
+    assert.deepEqual(
+        readFileSync(join(staged, worker)),
+        readFileSync(join(entry, "sw.js")),
+    );
+    assert.deepEqual(
+        readFileSync(join(staged, "v", tag, "index.html")),
+        readFileSync(join(entry, "index.html")),
+    );
+    console.log(
+        "Single release staged",
+        tag,
+        readdirSync(join(staged, "v", tag)).length,
+        "versioned files plus worker",
+    );
     const properties = (template, type) =>
         Object.values(template.Resources)
             .filter((resource) => resource.Type === type)
@@ -114,6 +216,8 @@ try {
             !!options.site,
         );
         assert(!types.includes("AWS::DynamoDB::Table"));
+        if (options.site) verifyRetention(template);
+        else assert(!JSON.stringify(template).includes("WebsiteRelease"));
         if (options.api) {
             const routes = Object.values(template.Resources).filter(
                 (r) => r.Type === "AWS::ApiGatewayV2::Route",
@@ -140,6 +244,22 @@ try {
                     "authorization",
                 ),
             );
+            const reads = resources
+                .filter((r) => r.Type === "AWS::IAM::Policy")
+                .flatMap((r) => r.Properties.PolicyDocument.Statement)
+                .filter(
+                    (r) =>
+                        r.Action === "s3:GetObject" &&
+                        JSON.stringify(r.Resource).includes(api.bucket),
+                );
+            assert.equal(reads.length, 1);
+            assert.equal(reads[0].Resource.length, 2);
+            for (const path of ["media/", "thumbnails/v1/"])
+                assert(
+                    JSON.stringify(reads[0].Resource).includes(
+                        "gallery-test/photo-copy/personal/" + path + "*",
+                    ),
+                );
             const listings = resources
                 .filter((r) => r.Type === "AWS::IAM::Policy")
                 .flatMap((r) => r.Properties.PolicyDocument.Statement)

@@ -2,7 +2,12 @@ const { tag, folder, files } = __BUILD__;
 const name = "gallery-shell-" + tag;
 const paths = files.map((f) => folder + f);
 self.addEventListener("install", (event) =>
-    event.waitUntil(caches.open(name).then((cache) => cache.addAll(paths))),
+    event.waitUntil(
+        caches
+            .open(name)
+            .then((cache) => cache.addAll(paths))
+            .then(() => self.skipWaiting()),
+    ),
 );
 self.addEventListener("message", (event) => {
     if (event.data?.type === "GET_BUILD_VERSION")

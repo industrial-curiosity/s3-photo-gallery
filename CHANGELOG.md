@@ -1,5 +1,23 @@
 # Changelog
 
+## [Gallery navigation, originals and automatic updates] - 2026-12-20
+
+### Added
+
+- Download original photos and videos from the grid, editor or fullscreen, including Trash. [Upgrade the owner API first](docs/operations.md#roll-out-or-reverse-download-support) to enable downloads.
+- See the original pixel dimensions in fullscreen.
+
+### Changed
+
+- Date pickers open on the other endpoint when empty and keep one-sided filters until you choose a date.
+- Outdated tabs reload automatically once online, visible and safe. Finish drafts and pending saves to allow the update. Older installations may need one manual reload.
+- Website deployments package one build and [retain the current and previous releases](docs/operations.md#costs-and-rollback) in S3.
+
+### Fixed
+
+- Page navigation stays in sync while the library loads.
+- Fullscreen photos and videos fit the viewport without cropping. Action menus stay within view after resizing or rotating the screen.
+
 ## [Library storage and gallery review] - 2026-12-19
 
 ### Added

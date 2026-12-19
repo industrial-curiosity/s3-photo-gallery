@@ -19,7 +19,8 @@ context: |
   Filter by original capture day and sort by UTC instant. Preserve extensions,
   manual dates and revision checks. Bulk edits must be idempotent.
   Follow Sudoku’s network-first reload and complete offline shell. Check on
-  launch and every six hours across open tabs. Keep release checks separate from sync.
+  launch, resume, reconnect and every six hours across open tabs. Apply complete
+  updates automatically when visible, online and safe. Keep release checks separate from sync.
   Consult docs/ for design evidence and openspec/specs/ for accepted behavior.
   Treat active changes as proposals until implemented and verified.
 

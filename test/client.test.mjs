@@ -25,6 +25,8 @@ test("check eligibility includes exactly six hours and clock rollback", () => {
     assert(due(10, 9));
     assert(!due(10, 21600009));
     assert(due(10, 21600010));
+    assert(!due(10, 30009, true));
+    assert(due(10, 30010, true));
 });
 test("remembered keys require the correct passphrase", async () => {
     const encrypted = await secret("test key", "test password");

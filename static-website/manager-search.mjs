@@ -1,6 +1,6 @@
 import { duplicateGroups } from "./manager-duplicates.mjs";
 export function instant(date) {
-    if (!date || date.startsWith("0001-01-01T00:00:00Z")) return "";
+    if (!date || /^0001-01-01T00:00:00(?:\.0+)?Z$/.test(date)) return "";
     return (
         new Date(date).toISOString().slice(0, 19) +
         (date.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0")
