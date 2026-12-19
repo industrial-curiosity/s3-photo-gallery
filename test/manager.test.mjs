@@ -1,7 +1,17 @@
+import {
+    linked,
+    linkChanges,
+    duplicateGroups,
+} from "../static-website/manager-duplicates.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { index, search } from "../static-website/manager-search.mjs";
-import { labels } from "../static-website/manager-editor.mjs";
+import {
+    labels,
+    formatTags,
+    sharedLabels,
+    bulkChanges,
+} from "../static-website/manager-editor.mjs";
 import { page } from "../static-website/manager.mjs";
 
 const rows = index([
@@ -57,4 +67,156 @@ test("label limits count UTF-8 bytes and raw tag inputs", () => {
     assert.throws(() => labels("é".repeat(51), ""));
     assert.throws(() => labels("", "é".repeat(41)));
     assert.throws(() => labels("", "tag,".repeat(51)));
+});
+
+test("missing labels combine independently and preserve literal label names", () => {
+    const items = index([
+        { id: "a", tags: ["Untagged"] },
+        { id: "b", category: "Uncategorized", tags: [] },
+        { id: "c" },
+        { id: "d", tags: [], category: "", cloudTrashed: true },
+    ]);
+    const ids = (filters) => search(items, { sort, ...filters }).ids;
+    assert.deepEqual(ids({ tag: null }), ["b", "c"]);
+    assert.deepEqual(ids({ category: null }), ["a", "c"]);
+    assert.deepEqual(ids({ tag: null, category: null }), ["c"]);
+    assert.deepEqual(ids({ tag: null, category: null, status: "trash" }), [
+        "d",
+    ]);
+    assert.deepEqual(ids({ tag: "Untagged" }), ["a"]);
+    assert.deepEqual(ids({ category: "Uncategorized" }), ["b"]);
+});
+
+function editLinks(links, ids, remove = false) {
+    for (const { id, peers } of linkChanges(links, ids, remove))
+        links.set(id, peers);
+}
+test("manual links join all selected pairs and unlink only those pairs", () => {
+    const links = new Map();
+    editLinks(links, ["a", "b", "c"]);
+    assert(linked(links, ["a", "b", "c"]));
+    assert(!linked(links, ["a"]));
+    assert(!linked(links, ["a", "b", "d"]));
+    assert.deepEqual([...links.get("b")], ["a", "c"]);
+    editLinks(links, ["a", "c"], true);
+    assert(!linked(links, ["a", "b", "c"]));
+    assert.deepEqual([...links.get("a")], ["b"]);
+    assert.deepEqual([...links.get("c")], ["b"]);
+    assert(linked(links, ["b", "c"]));
+});
+test("visible manual links merge automatic groups and hashless items without mutating hashes", () => {
+    const links = new Map();
+    editLinks(links, ["a", "b"]);
+    editLinks(links, ["b", "c"]);
+    editLinks(links, ["d", "e", "f"]);
+    const items = index([
+        { id: "a", payloadHash: "z", tags: ["keep"] },
+        { id: "b" },
+        { id: "c", payloadHash: "h", tags: ["keep"] },
+        { id: "d" },
+        { id: "e" },
+        { id: "f", cloudTrashed: true },
+        { id: "g", payloadHash: "z", tags: ["keep"] },
+        { id: "i", payloadHash: "h" },
+        { id: "j" },
+    ]);
+    const groups = duplicateGroups(items.slice(0, 3), links);
+    assert.deepEqual([...groups.labels.values()], Array(3).fill("Linked h"));
+    const filters = { status: "duplicates", sort };
+    const merged = search(items, filters, true, links);
+    assert.deepEqual(merged.ids, ["a", "b", "c", "g", "i", "d", "e"]);
+    assert.equal(merged.groups, 2);
+    assert.equal(merged.labels.get("e"), "Linked d");
+    const filtered = search(items, { ...filters, tag: "keep" }, true, links);
+    assert.deepEqual(filtered.ids, ["a", "g"]);
+    assert.equal(filtered.labels.get("a"), "Group z");
+    assert.deepEqual(search(items, filters).ids, ["c", "i", "a", "g"]);
+});
+test("fixed page sizes ignore columns and Auto rounds to full rows", () => {
+    for (const fixed of [20, 50, 100])
+        assert.deepEqual(page(201, 40, 6, 200, fixed), {
+            limit: fixed,
+            last: 201 - fixed,
+            start: 201 - fixed,
+        });
+    for (const fixed of [0, 17])
+        assert.equal(page(201, 40, 6, 0, fixed).limit, 36);
+});
+
+test("shared labels distinguish an empty category from mixed categories and count each tag once per item", () => {
+    const first = { tags: ["coast", "sea", "sea"] };
+    const next = { category: "", tags: ["coast", "wave"] };
+    assert.deepEqual(sharedLabels([first, next]), {
+        category: "",
+        tags: ["coast"],
+        partial: new Set(["sea", "wave"]),
+    });
+    assert.deepEqual(sharedLabels([first, { category: "Trip" }]), {
+        category: null,
+        tags: [],
+        partial: new Set(["coast", "sea"]),
+    });
+});
+
+test("bulk labels preserve mixed memberships and change only intended fields and items", () => {
+    const a = { category: "Trip", tags: ["coast", "sea"] };
+    const b = { category: "Family", tags: ["coast", "wave"] };
+    const items = [a, b];
+    const start = sharedLabels(items);
+    const edit = (category, tags, removed = []) =>
+        bulkChanges(items, start, labels(category, tags), new Set(removed));
+    assert.deepEqual(edit("", "coast"), []);
+    assert.deepEqual(edit("Trip", "coast"), [
+        { item: b, patch: { category: "Trip" } },
+    ]);
+    assert.deepEqual(edit("", "coast", ["sea"]), [
+        { item: a, patch: { tags: ["coast"] } },
+    ]);
+    assert.deepEqual(edit("", "coast, SEA"), [
+        { item: b, patch: { tags: ["coast", "sea", "wave"] } },
+    ]);
+    assert.deepEqual(edit("", "fresh"), [
+        { item: a, patch: { tags: ["fresh", "sea"] } },
+        { item: b, patch: { tags: ["fresh", "wave"] } },
+    ]);
+    assert.deepEqual(edit("", "coast, sea", ["sea"]), edit("", "coast, sea"));
+});
+
+test("bulk changes clear a shared category and validate the final per-item count", () => {
+    const full = {
+        name: "Full",
+        category: "Trip",
+        tags: Array.from({ length: 50 }, (_, n) => String(n)),
+    };
+    const empty = { category: "Trip" };
+    const items = [empty, full];
+    const start = sharedLabels(items);
+    assert.equal(start.category, "Trip");
+    assert.deepEqual(
+        bulkChanges(items, start, labels("", ""), new Set()),
+        items.map((item) => ({ item, patch: { category: "" } })),
+    );
+    assert.throws(
+        () => bulkChanges(items, start, labels("Trip", "new"), new Set()),
+        /Full.*50 tags/,
+    );
+    const changes = bulkChanges(
+        items,
+        start,
+        labels("Trip", "new"),
+        new Set(["0"]),
+    );
+    assert.deepEqual(changes[0].patch.tags, ["new"]);
+    assert.deepEqual(
+        changes[1].patch.tags,
+        [...full.tags.slice(1), "new"].sort(),
+    );
+});
+
+test("adding a tag preserves embedded commas and backslashes in shared labels", () => {
+    const existing = ["a,b", "path\\name", "trailing\\"];
+    assert.deepEqual(labels("", formatTags(existing) + ", wave").tags, [
+        ...existing,
+        "wave",
+    ]);
 });

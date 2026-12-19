@@ -502,3 +502,31 @@ test("undo restores a missing capture date and its original provenance", async (
     assert.equal(undo.media.dateOrigin, "unknown");
     assert.equal(undo.media.date, "0001-01-01T00:00:00Z");
 });
+
+test("interrupted conversion and rollback deny edits and signing until the pinned v2 catalog returns", async () => {
+    const s = library();
+    const read = () => s.call("media-urls", {}, { ids: [id], variant: "original" });
+    const edit = () => s.call("media/" + id, {}, {
+        revision: "r1",
+        operationId: "after-interruption",
+        patch: { title: "Recovered" },
+    }, "PATCH");
+    const before = structuredClone(s.rows.get("MEDIA#" + id));
+    for (const control of [
+        { state: "building" },
+        { schemaVersion: 1 },
+        { generation: "2" },
+    ]) {
+        s.rows.set("CONTROL", wire({ ...f.control, ...control }));
+        assert.equal((await read()).status, 409);
+        assert.equal((await edit()).status, 409);
+    }
+    assert.deepEqual(s.signed, []);
+    assert.deepEqual(s.commits, []);
+    assert.deepEqual(s.rows.get("MEDIA#" + id), before);
+    s.rows.set("CONTROL", wire(f.control));
+    assert.equal((await read()).status, 200);
+    assert.equal((await edit()).media.title, "Recovered");
+    assert.equal(s.commits.length, 1);
+    assert.equal(s.signed[0].Key, config.root + "media/" + id);
+});

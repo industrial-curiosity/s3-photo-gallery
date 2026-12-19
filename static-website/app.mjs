@@ -15,13 +15,24 @@ addEventListener("beforeunload", (event) => {
     }
 });
 const sessionName = (id) => "gallery.key." + id;
+const tabChoice = "gallery.current";
+function rememberChoice(id, open = false) {
+    sessionStorage.setItem(tabChoice, JSON.stringify({ id, open }));
+}
+function readSession(name) {
+    try {
+        return JSON.parse(sessionStorage.getItem(name));
+    } catch {
+        return null;
+    }
+}
+function sessionKey(config) {
+    const session = readSession(sessionName(config.id));
+    return session?.endpoint === config.endpoint ? session.key : undefined;
+}
 function storedKey(config) {
     if (!config) return;
-    const session = JSON.parse(sessionStorage.getItem(sessionName(config.id)));
-    return (
-        (session?.endpoint === config.endpoint && session.key) ||
-        config.plaintext
-    );
+    return sessionKey(config) || config.plaintext;
 }
 function libraryOptions(list) {
     return list.map((c) => new Option(c.label, c.id));
@@ -42,7 +53,10 @@ function choices(id) {
         new Option("Add a library", ""),
         ...libraryOptions(list),
     );
-    el("saved").value = id ?? list.at(-1)?.id ?? "";
+    el("saved").value =
+        id === "" || list.some((c) => c.id === id)
+            ? id
+            : (list.at(-1)?.id ?? "");
     select();
 }
 let protection;
@@ -119,6 +133,7 @@ function leave(id) {
     el("setup").hidden = false;
     switcher();
     choices(id);
+    rememberChoice(el("saved").value);
     notice("");
 }
 function lock() {
@@ -151,25 +166,38 @@ addEventListener("storage", (event) => {
         ready();
 });
 function clearSession(id) {
+    if (readSession(tabChoice)?.id === id) sessionStorage.removeItem(tabChoice);
     sessionStorage.removeItem(sessionName(id));
     sessionStorage.removeItem("gallery.view." + id);
 }
 channel.onmessage = ({ data }) => {
     if (data.forgot) {
         clearSession(data.forgot);
-        if (data.forgot === active) leave();
-        else if (!manager) choices();
+        if (
+            data.forgot === active ||
+            (data.forgot === el("saved").value && !manager)
+        )
+            leave("");
+        else if (!manager)
+            el("saved")
+                .querySelectorAll("option")
+                .forEach((option) => {
+                    if (option.value === data.forgot) option.remove();
+                });
     } else if (data.changed === active) refresh?.();
 };
 el("switch").onclick = () => {
     if (canLeave()) lock();
 };
-el("saved").onchange = select;
+el("saved").onchange = () => {
+    rememberChoice(el("saved").value);
+    select();
+};
 el("forget").onclick = async () => {
     const { id } = selected();
     if (
         !confirm(
-            "Remove this connection and all its cached data from this device? This does not revoke the key.",
+            "Remove this connection, its manual duplicate links and all cached data from this device? This does not revoke the key.",
         )
     )
         return;
@@ -210,9 +238,10 @@ el("connect").onsubmit = async (event) => {
     notice("Opening library…");
     const attempt = new AbortController();
     controller = attempt;
+    let key;
     try {
         const pass = el("pass").value;
-        const key =
+        key =
             storedKey(pin) ||
             (pin?.encrypted
                 ? await secret(pin.encrypted, pass, true, endpoint)
@@ -253,6 +282,7 @@ el("connect").onsubmit = async (event) => {
         );
         protection = undefined;
         active = config.id;
+        rememberChoice(active, true);
         el("key").value = el("pass").value = "";
         el("setup").hidden = true;
         el("gallery").hidden = el("switch").hidden = false;
@@ -306,8 +336,15 @@ el("connect").onsubmit = async (event) => {
         await refresh();
     } catch (error) {
         if (attempt.signal.aborted) return;
+        if (pin) rememberChoice(pin.id);
         if (pin && [401, 403].includes(error.status)) {
             sessionStorage.removeItem(sessionName(pin.id));
+            const list = connectors();
+            const saved = list.find((c) => c.id === pin.id);
+            if (saved?.plaintext && saved.plaintext === key) {
+                delete saved.plaintext;
+                localStorage.setItem("libraries", JSON.stringify(list));
+            }
             select();
         }
         notice(
@@ -325,7 +362,20 @@ el("connect").onsubmit = async (event) => {
 function ready() {
     el("trust").hidden = true;
     el("connect").hidden = false;
-    choices();
+    const choice = readSession(tabChoice);
+    choices(choice?.id);
+    const config = selected();
+    if (!choice?.open) return;
+    // A shared default or remembered plaintext key cannot reopen a locked tab.
+    if (!config || config.id !== choice.id || !sessionKey(config)) {
+        rememberChoice(el("saved").value);
+        return;
+    }
+    if (!navigator.onLine && !(config.persist && config.encrypted)) {
+        notice("Reconnect to open this library.");
+        return;
+    }
+    el("connect").requestSubmit();
 }
 if (
     location.hostname === "photos.industrialcuriosity.com" &&

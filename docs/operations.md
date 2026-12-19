@@ -122,11 +122,37 @@ If you skipped the CORS update or used CDK directly, merge a rule like the follo
 
 Verify DNS, TLS, intended and denied origins and API authorization before connecting. Open the site, enter the display name, Endpoint and contents of the key file. Confirm the library opens and test one thumbnail, a playback seek and a reversible title edit. Confirm a second writer can read the edit and cannot silently overwrite it. Test a revoked key and a second library. Check the network panel for unexpected origins. Gallery Trash and migration Trash are independent.
 
+## Review and edit media
+
+Choose **All media**, **Images** or **Videos** in the toolbar. This choice works with the other filters and stays with the library in this tab. Video length appears at the bottom center of the thumbnail when available. The browser can read part of each visible video to find its length. These reads can incur transfer costs. Offline or unsupported videos may have no length label.
+
+Use **Per page** above or below the grid to choose Auto, 20, 50 or 100 items. Auto fills complete rows based on thumbnail size. **Filters & sort** includes **Untagged** and **Uncategorized**. Choose both to find items missing both labels.
+
+Click a thumbnail to view the original and edit its details or use the fullscreen icon directly. On thumbnails, fullscreen is at the top right and the three-dot menu is at the bottom right. In the editor, the menu is at the top right and fullscreen is at the bottom right, above video playback controls. Both menus let you rotate, move to Trash or restore. Escape closes the menu and keeps your draft. If you have unsaved changes when moving an item, choose **Save**, **Discard** or **Continue editing**. A failed move leaves the editor open. If the browser cannot display the format, try **Open original**. Opening an item requests the original even if its thumbnail is missing, which can increase transfer costs.
+
+### Edit labels together
+
+Select up to 640 items across pages using the grid checkboxes or **Select item** in the editor. The same tab restores your selection when you reopen the library. Changing filters or sort order clears it.
+
+Choose **Edit labels**. The form now starts with shared values. Saving clears the completed selection, including items that already matched. A partial save keeps failed items selected for retry. Canceling or rejecting a save keeps your selection.
+
+- A shared category can be cleared or replaced. Leave a mixed category blank to keep each item's category.
+- Solid tags appear in the field and apply to all items. Remove one from the field to remove it from all. Separate additions with commas. Escape a literal comma as `\,` and a backslash as `\\`.
+- Faded tags belong to some items. Leave them alone to preserve those memberships. Click a faded tag once to add it to all selected items. Click it again to remove it from all.
+
+For example, if two photos have **coast** and only one has **sunset**, adding **holiday** gives both photos **coast** and **holiday**. The photo that had **sunset** keeps it. Reopen the selection to check the shared and faded tags. **Undo** restores the previous values of saved items.
+
+### Review duplicates
+
+Select two or more active items and choose **Mark as duplicates**. In **Duplicates**, linked groups appear alongside automatic content matches. Select linked items again to remove their mutual links. Links to other items and automatic matches still apply.
+
+Manual links stay in this browser. With caching off, closing the library loses those links. **Forget library** removes stored links for that connection. Links do not change the media or sync to photo-copy or other devices.
+
 ## On-device data and rotation
 
-The gallery saves each display name and API endpoint in local storage even when caching is off. It selects the last library you opened. With multiple libraries, use the header menu to switch. The hosted site's trust confirmation stays in local storage until you clear site data.
+The gallery saves each display name and API endpoint in local storage even when caching is off. Each tab remembers its own library. Reloading an open gallery resumes that library after the trust and access checks, even if another tab switched libraries. Offline resume requires caching and an encrypted remembered key. A fresh tab defaults to the last library opened in this browser. With multiple libraries, use the header menu to switch. The hosted site's trust confirmation stays in local storage until you clear site data.
 
-By default, connector keys stay in session storage and survive reloads in this tab. **Lock** clears all session keys in the tab. To keep a key between sessions, select **Remember key** and enter a passphrase of at least 10 characters. The gallery saves the encrypted key and asks for the passphrase when you next need to unlock it. You can instead explicitly accept the risk of saving the key unencrypted. **Anyone using that browser profile can reopen a library with an unencrypted key, even after Lock.**
+By default, connector keys stay in session storage and survive reloads in this tab. **Lock** clears all session keys in the tab and keeps the library selected at setup across reloads. If the API rejects an unencrypted saved key, enter a replacement and choose whether to remember it again. To keep a key between sessions, select **Remember key** and enter a passphrase of at least 10 characters. The gallery saves the encrypted key and asks for the passphrase when you next need to unlock it. You can instead explicitly accept the risk of saving the key unencrypted. **Anyone using that browser profile can reopen a library with an unencrypted key, even after Lock.**
 
 Metadata and preview caches remain readable by other code on this origin. On shared devices leave **Remember key** and caching off. Offline reopening requires a remembered encrypted key and cached metadata. Writes require connectivity. Complete pending batches before using **Forget library** to remove the connection, saved key and cached data across tabs. A copied credential remains usable until revoked.
 

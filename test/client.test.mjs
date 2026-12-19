@@ -130,3 +130,12 @@ test('a transient batch delivery failure retries identical IDs and preserves suc
  assert.deepEqual(requests[1],requests[2]);
  assert.equal(requests[0].batchId,requests[2].batchId);
 });
+
+test("manual duplicate storage is scoped to the cached connector and catalog generation", () => {
+    const key = (persist) => library(
+        { id: "family", catalogId: "photos", generation: "3", persist },
+        null, new AbortController().signal, () => {},
+    ).duplicateKey;
+    assert.equal(key(true), "family:photos:3:duplicates");
+    assert.equal(key(false), undefined);
+});

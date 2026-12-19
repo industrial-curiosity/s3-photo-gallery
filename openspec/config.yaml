@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   s3-photo-gallery is an open-source, bring-your-own AWS photo manager.
-  The repository starts from a TypeScript CDK scaffold. The gallery is planned.
+  The TypeScript CDK app hosts the gallery and owner API.
   bin/s3-photo-gallery.ts loads lib/stacks.json. Stacks live in lib/, Lambda
   code in handlers/, shared layers in layers/, and the PWA in static-website/.
   Recommend full self-hosting. Support an owner API alone or with its site,

@@ -305,6 +305,7 @@ export function library(config, request, signal, notice) {
         save: (...args) => exclusive(() => save(...args)),
         resume: () => exclusive(resume),
         libraryId: id,
+        duplicateKey: persist ? namespace + "duplicates" : undefined,
         ...previews(request, namespace, signal, persist),
     };
 }

@@ -1,3 +1,4 @@
+import { duplicateGroups } from "./manager-duplicates.mjs";
 export function instant(date) {
     if (!date || date.startsWith("0001-01-01T00:00:00Z")) return "";
     return (
@@ -51,7 +52,7 @@ function compare(a, b) {
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
-export function search(rows, filters, complete = true) {
+export function search(rows, filters, complete = true, links = new Map()) {
     const { status, q, category, tag, kind, from, to, sort } = filters;
     const visible = rows.filter(
         (r) => Boolean(r.cloudTrashed) === (status === "trash"),
@@ -66,12 +67,13 @@ export function search(rows, filters, complete = true) {
     const query = q?.trim().toLowerCase();
     let min = "",
         max = "";
-    const counts = new Map();
     let matched = [];
     for (const row of visible) {
         if (
-            (category && row.category !== category) ||
-            (tag && !row.tags.includes(tag)) ||
+            (category === null
+                ? row.category
+                : category && row.category !== category) ||
+            (tag === null ? row.tags.length : tag && !row.tags.includes(tag)) ||
             (kind && row.kind !== kind) ||
             (query && !row.text.includes(query))
         )
@@ -91,15 +93,15 @@ export function search(rows, filters, complete = true) {
                 )
                 .sort()[0] ?? "";
         matched.push({ ...row, album: position });
-        if (row.payloadHash)
-            counts.set(row.payloadHash, (counts.get(row.payloadHash) || 0) + 1);
     }
-    const duplicates = status === "duplicates";
-    if (duplicates)
-        matched = matched.filter((r) => counts.get(r.payloadHash) > 1);
+    const groups =
+        status === "duplicates" ? duplicateGroups(matched, links) : null;
+    if (groups) matched = matched.filter((row) => groups.labels.has(row.id));
     matched.sort((a, b) => {
-        if (duplicates && a.payloadHash !== b.payloadHash)
-            return compare(a.payloadHash, b.payloadHash);
+        if (groups) {
+            const order = compare(groups.keys.get(a.id), groups.keys.get(b.id));
+            if (order) return order;
+        }
         for (const [field, direction] of sort) {
             const order = compare(a[field], b[field]);
             if (order) return order * direction;
@@ -112,7 +114,8 @@ export function search(rows, filters, complete = true) {
         max,
         album,
         albums: [...albums].sort(),
-        groups: [...counts.values()].filter((n) => n > 1).length,
+        groups: groups?.count ?? 0,
+        labels: groups?.labels,
     };
 }
 
@@ -120,9 +123,16 @@ if (
     typeof WorkerGlobalScope !== "undefined" &&
     self instanceof WorkerGlobalScope
 ) {
-    let rows = [];
-    self.onmessage = ({ data: { items, filters, complete, request } }) => {
+    let rows = [],
+        links = new Map();
+    self.onmessage = ({
+        data: { items, filters, complete, request, manual },
+    }) => {
         if (items) rows = index(items);
-        self.postMessage({ ...search(rows, filters, complete), request });
+        if (manual) links = manual;
+        self.postMessage({
+            ...search(rows, filters, complete, links),
+            request,
+        });
     };
 }

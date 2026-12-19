@@ -27,6 +27,19 @@ export async function clearLibrary(id) {
     for (const table of ["media", "local", "previews"])
         await transaction(table, (s) => s.delete(range(id + ":")));
 }
+// Compare and replace inside one transaction so a stale tab cannot erase another edit.
+export async function saveLinks(key, version, links) {
+    let saved = false;
+    await transaction("local", (store) => {
+        const request = store.get(key);
+        request.onsuccess = () => {
+            if ((request.result?.version ?? 0) !== version) return;
+            store.put({ version: version + 1, links }, key);
+            saved = true;
+        };
+    });
+    return saved;
+}
 const interval = 6 * 60 * 60 * 1000;
 export const due = (last, now) =>
     last === undefined || last > now || now - last >= interval;

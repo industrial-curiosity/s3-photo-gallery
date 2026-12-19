@@ -34,7 +34,7 @@
         .mg-filters,
         .mg-sort,
         .mg-selection,
-        .mg-actions,
+        .mg-original,
         .mg-bar,
         nav,
         footer
@@ -78,16 +78,18 @@
     padding-right: 0.3rem;
 }
 .mg-grid article {
+    container-type: inline-size;
     position: relative;
     min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
     align-content: start;
 }
 .mg-grid article > button:first-child,
-.mg-stage > div {
+.mg-stage .mg-media {
     display: grid;
+    grid-template: 100% / 100%;
     place-items: center;
     overflow: hidden;
     container-type: size;
@@ -126,27 +128,93 @@
     outline: 4px solid #14635f;
     outline-offset: -4px;
 }
-.mg-grid summary {
-    border: none;
-    background: transparent;
+.mg .mg-icon {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 0;
+    padding: 0;
     list-style: none;
-    padding: 0.55rem 0.3rem;
 }
-.mg-grid details div {
+.mg-icon::-webkit-details-marker {
+    display: none;
+}
+.mg-menu,
+.mg-expand {
+    position: absolute;
+    right: 0.25rem;
+    top: 0.25rem;
+}
+.mg-frame .mg-expand,
+.mg-grid .mg-menu {
+    top: auto;
+    bottom: 0.25rem;
+}
+.mg-grid .mg-menu,
+.mg-duration {
+    grid-row: 1 / 2;
+}
+.mg-grid .mg-menu div {
+    top: auto;
+    bottom: 0;
+}
+.mg-duration {
+    position: absolute;
+    bottom: 0.25rem;
+    left: 50%;
+    transform: translateX(-50%);
+    pointer-events: none;
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.5;
+    padding: 0 0.32rem;
+    border-radius: 0.3rem;
+    color: white;
+    background: #102422dd;
+}
+@container (width < 9rem) {
+    .mg-grid .mg-menu summary.mg-icon {
+        width: 1.5rem;
+    }
+    .mg-grid .mg-menu div {
+        right: 1.65rem;
+        bottom: -0.25rem;
+    }
+    .mg-duration {
+        font-size: 0.68rem;
+        padding: 0 0.15rem;
+    }
+}
+.mg-menu summary.mg-icon,
+.mg .mg-expand.mg-icon {
+    background: #102422cc;
+    color: white;
+}
+.mg .mg-icon:is(:hover, :focus-visible) {
+    background: #14635f;
+    color: white;
+}
+.mg-menu div {
     position: absolute;
     top: 0;
-    right: 0;
+    right: 2.15rem;
     display: grid;
     z-index: 1;
-    padding: 0.3rem;
-    max-width: 100%;
+    padding: 0.12rem;
     background: white;
     box-shadow: 0 3px 18px #1234;
     border-radius: 0.65rem;
 }
-.mg-grid details button {
-    padding: 0.35rem;
-    border: none;
+.mg-frame {
+    position: relative;
+}
+.mg-media {
+    position: absolute;
+    inset: 0;
+}
+.mg-frame:has(video) .mg-expand {
+    bottom: 3.5rem;
 }
 .mg :is(img, video) {
     width: 100cqw;
@@ -203,14 +271,14 @@
     border-radius: 0.65rem;
     overflow: hidden;
 }
-.mg-stage > div,
-.mg-stage button,
+.mg-stage .mg-media,
+.mg-stage > button,
 .mg.mg .mg-primary {
     background: #14201e;
     color: #fff;
     border: 0;
 }
-.mg-stage button:hover {
+.mg-stage > button:hover {
     background: #255651;
 }
 .mg.mg .mg-primary {
@@ -225,16 +293,24 @@
     background: #14201e;
     color: white;
 }
-.mg-full .mg-stage {
-    height: calc(100dvh - 11rem);
+.mg-dialog.mg-full[open] {
+    display: flex;
+    flex-direction: column;
 }
-.mg-full form {
+.mg-full output {
+    flex: none;
+}
+.mg-full .mg-stage {
+    flex: 1;
+}
+.mg-dialog.mg-full form,
+.mg-full .mg-original {
     display: none;
 }
 .mg-full button {
     color: #193c39;
 }
-.mg-full .mg-stage button {
+.mg-full .mg-stage > button {
     color: white;
 }
 .mg-dialog form {
@@ -244,7 +320,11 @@
 .mg-dialog label {
     position: relative;
 }
-.mg-dialog input,
+.mg-original input {
+    accent-color: #14635f;
+    vertical-align: middle;
+}
+.mg-dialog input:not([type="checkbox"]),
 .mg-dialog textarea {
     display: block;
     width: 100%;
@@ -281,7 +361,29 @@
     .mg-dialog {
         padding: 0 0.6rem 0.6rem;
     }
-    .mg-full .mg-stage {
-        height: calc(100dvh - 14rem);
-    }
+}
+.mg-current-tags:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    max-height: 10rem;
+    overflow: auto;
+}
+.mg-dialog button[aria-pressed] {
+    border-radius: 1rem;
+    padding: 0.35rem 0.7rem;
+    overflow-wrap: anywhere;
+}
+.mg-dialog button[aria-pressed="true"] {
+    background: #106660;
+    border-color: #106660;
+    color: white;
+}
+.mg-dialog button[aria-pressed="mixed"] {
+    background: #d8ebe3;
+    border: 1px dashed #518578;
+    color: #244f46;
+}
+.mg-other-tags button {
+    margin: 0.3rem 0.3rem 0 0;
 }

@@ -54,10 +54,22 @@ const server = createServer((req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = "http://127.0.0.1:" + server.address().port;
+async function markTest(context) {
+    await context.addInitScript(() =>
+        document.addEventListener("DOMContentLoaded", () => {
+            const banner = document.createElement("div");
+            banner.textContent = "Automated gallery test";
+            banner.style.cssText =
+                "position:fixed;top:0;left:0;width:100%;background:#222;color:white;z-index:99999;font:11px sans-serif;text-align:center;pointer-events:none";
+            document.body.append(banner);
+        }),
+    );
+}
 let browser;
 try {
     browser = await chromium.launch();
     const hosted = await browser.newPage();
+    await markTest(hosted);
     hosted.setDefaultTimeout(8000);
     await hosted.goto(base);
     await hosted.waitForFunction(() => navigator.serviceWorker.controller);
@@ -122,6 +134,7 @@ try {
     // A normal reload picks up a newer entry even during the background cooldown.
     servedTag = previous;
     const fresh = await browser.newPage();
+    await markTest(fresh);
     fresh.setDefaultTimeout(8000);
     await fresh.goto(base);
     await fresh.waitForFunction(() => navigator.serviceWorker.controller);
@@ -138,18 +151,18 @@ try {
         const context = await browser.newContext({
             viewport: { width, height: 850 },
         });
-        await context.addInitScript(() =>
-            document.addEventListener("DOMContentLoaded", () => {
-                const banner = document.createElement("div");
-                banner.textContent = "Automated gallery test";
-                banner.style.cssText =
-                    "position:fixed;top:0;left:0;width:100%;background:#222;color:white;z-index:99999;font:11px sans-serif;text-align:center;pointer-events:none";
-                document.body.append(banner);
-            }),
-        );
+        await markTest(context);
         const page = await context.newPage();
         page.setDefaultTimeout(6000);
         const errors = [];
+        const publisherRequests = [];
+        context.on("request", (request) => {
+            if (
+                new URL(request.url()).hostname ===
+                "photos.industrialcuriosity.com"
+            )
+                publisherRequests.push(request.resourceType());
+        });
         page.on("pageerror", (e) => errors.push(e.message));
         const blob = readFileSync("static-website/icon.svg");
         const sha256 = createHash("sha256").update(blob).digest("hex");
@@ -175,7 +188,9 @@ try {
             size: 120,
             thumbnails: { 320: { status: "ready", recipe: 1, sha256 } },
         };
-        let downloads = 0;
+        let libraryFailure;
+        let downloads = 0,
+            originals = 0;
         const session = await context.newCDPSession(page);
         await session.send("Network.enable");
         await session.send("Network.emulateNetworkConditions", {
@@ -189,8 +204,9 @@ try {
             await new Promise((resolve) => setTimeout(resolve, 150));
             const req = route.request(),
                 path = new URL(req.url()).pathname;
-            if (path === "/preview") {
-                downloads++;
+            if (path === "/preview" || path === "/original") {
+                if (path === "/preview") downloads++;
+                else originals++;
                 assert(!req.headers().authorization);
                 return route.fulfill({
                     body: blob,
@@ -202,6 +218,13 @@ try {
                 req.headers().authorization,
                 path.startsWith("/work/") ? "Bearer work-key" : "Bearer dummy",
             );
+            if (path.endsWith("/library") && libraryFailure) {
+                return route.fulfill({
+                    status: libraryFailure === "auth" ? 401 : 200,
+                    json: { ...info, generation: "changed" },
+                    headers: { "Access-Control-Allow-Origin": base },
+                });
+            }
             if (req.method() === "PATCH") {
                 Object.assign(item, req.postDataJSON().patch);
                 item.revision = "b";
@@ -212,7 +235,13 @@ try {
                 items: path.endsWith("changes") ? [] : [item],
                 cursor: null,
                 media: item,
-                urls: { [item.id]: "https://fixtures.invalid/preview" },
+                urls: {
+                    [item.id]:
+                        path.endsWith("media-urls") &&
+                        req.postDataJSON().variant === "original"
+                            ? "https://fixtures.invalid/original"
+                            : "https://fixtures.invalid/preview",
+                },
             };
             return route.fulfill({
                 json,
@@ -316,8 +345,69 @@ try {
                 .querySelector(".mg-count")
                 .textContent.startsWith("1 matches"),
         );
+        assert.equal(originals, 0);
+        const checkOriginal = () =>
+            page.waitForFunction(() => {
+                const image = document.querySelector(".mg-stage img");
+                return (
+                    image?.src === "https://fixtures.invalid/original" &&
+                    image.naturalWidth > 0
+                );
+            });
+        await page.click('article [aria-label="View fullscreen"] svg');
+        await page.waitForSelector("dialog.mg-full");
+        await checkOriginal();
+        assert.equal(originals, 1);
+        await page.keyboard.press("Escape");
         await page.click('[aria-label="Edit Hilltop"]');
+        await checkOriginal();
+        const editorTrigger = page.locator("dialog .mg-menu summary");
+        async function editorAction(label) {
+            await editorTrigger.click();
+            await page
+                .locator('dialog .mg-menu [aria-label="' + label + '"]')
+                .click();
+        }
+        for (const [frame, controls] of [
+            ["article > button:first-child", "article"],
+            ["dialog .mg-frame", "dialog"],
+        ]) {
+            const bounds = await page.locator(frame).boundingBox();
+            const trigger = await page
+                .locator(controls + " .mg-menu summary")
+                .boundingBox();
+            const expand = await page
+                .locator(controls + " .mg-expand")
+                .boundingBox();
+            assert(
+                Math.abs(
+                    bounds.x + bounds.width - trigger.x - trigger.width - 4,
+                ) < 1,
+            );
+            const [upper, lower] =
+                controls === "article" ? [expand, trigger] : [trigger, expand];
+            assert(Math.abs(upper.y - bounds.y - 4) < 1);
+            assert(Math.abs(expand.x - trigger.x) < 1);
+            assert(
+                Math.abs(
+                    bounds.y + bounds.height - lower.y - lower.height - 4,
+                ) < 1,
+            );
+        }
         await page.fill("input[name=title]", "Sunset");
+        await editorTrigger.focus();
+        await page.keyboard.press("Enter");
+        await page.waitForSelector('dialog .mg-menu [aria-label="Trash"]');
+        await page.keyboard.press("Escape");
+        assert(
+            await editorTrigger.evaluate((el) => el === document.activeElement),
+        );
+        assert(await page.isHidden('dialog .mg-menu [aria-label="Trash"]'));
+        assert.equal(await page.inputValue("input[name=title]"), "Sunset");
+        await page.click('dialog [aria-label="View fullscreen"]');
+        assert(await page.isHidden("dialog form"));
+        await page.click('dialog [aria-label="Exit fullscreen"]');
+        assert.equal(await page.inputValue("input[name=title]"), "Sunset");
         await page.keyboard.press("Escape");
         await page
             .getByRole("button", { name: "Continue editing", exact: true })
@@ -368,18 +458,44 @@ try {
         await page.click("#open");
         await page.waitForSelector("article img");
         assert.equal(downloads, 1);
+        await page.locator("article input").check();
+        await page.reload();
+        await page.waitForSelector("article input:checked");
+        assert.equal(await page.inputValue("[name=q]"), "Sunset");
+        assert.equal(downloads, 1);
         await context.setOffline(false);
         await page.reload();
-        assert.equal(await page.inputValue("#label"), "Family");
-        assert(await page.isHidden("#pass"));
+        await page.waitForSelector("article input:checked");
+        await page.click("#switch");
         await page.selectOption("#saved", "");
+        await page.reload();
+        assert.equal(await page.inputValue("#saved"), "");
         await page.fill("#label", "Work");
         await page.fill("#endpoint", "https://fixtures.invalid/work");
         await page.fill("#key", "work-key");
         await page.uncheck("#cache");
         await page.click("#open");
         await page.waitForSelector("#libraries");
+        const other = await context.newPage();
+        other.setDefaultTimeout(6000);
+        other.on("pageerror", (e) => errors.push(e.message));
+        await other.goto(base);
+        await other.selectOption("#saved", { label: "Family" });
+        await other.fill("#pass", "synthetic password");
+        await other.click("#open");
+        await other.waitForSelector("article img");
         await page.reload();
+        await page.waitForSelector("#libraries");
+        assert.equal(
+            await page.textContent("#libraries option:checked"),
+            "Work",
+        );
+        await other.reload();
+        await other.waitForSelector("#libraries");
+        assert.equal(
+            await other.textContent("#libraries option:checked"),
+            "Family",
+        );
         assert.equal(await page.inputValue("#label"), "Work");
         assert.equal(
             await page.inputValue("#endpoint"),
@@ -391,17 +507,47 @@ try {
             )),
         );
         assert(await page.isHidden("#key"));
-        await page.click("#open");
-        await page.waitForSelector("#libraries");
         await page.selectOption("#libraries", { label: "Family" });
+        await page.waitForSelector("#pass");
+        await page.reload();
+        await page.waitForSelector("#pass");
+        assert.equal(await page.inputValue("#label"), "Family");
+        await page.fill("#pass", "synthetic password");
+        await page.click("#open");
         await page.waitForSelector("article img");
         assert.equal(
             await page.textContent("#libraries option:checked"),
             "Family",
         );
+        await page.click('[aria-label="Edit Sunset"]');
+        await page.fill("dialog input[name=title]", "Draft");
+        page.once("dialog", (dialog) => dialog.dismiss());
+        await page.evaluate(() => {
+            const libraries = document.querySelector("#libraries");
+            libraries.selectedIndex = [...libraries.options].findIndex(
+                (option) => option.text === "Work",
+            );
+            libraries.dispatchEvent(new Event("change"));
+        });
+        assert.equal(
+            await page.textContent("#libraries option:checked"),
+            "Family",
+        );
+        assert.equal(
+            await page.inputValue("dialog input[name=title]"),
+            "Draft",
+        );
+        await page.keyboard.press("Escape");
+        await page.getByText("Discard", { exact: true }).click();
         await page.reload();
-        assert.equal(await page.inputValue("#label"), "Family");
+        await page.waitForSelector("article img");
+        assert.equal(
+            await page.textContent("#libraries option:checked"),
+            "Family",
+        );
+        await page.click("#switch");
         await page.selectOption("#saved", { label: "Work" });
+        await page.fill("#key", "work-key");
         await page.check("#remember");
         await page.click("#confirm-key");
         assert(await page.isVisible("#protection"));
@@ -416,16 +562,49 @@ try {
             "work-key",
         );
         await page.click("#switch");
+        await page.reload();
+        await page.waitForSelector("#connect");
+        assert.equal(await page.inputValue("#label"), "Work");
         assert(await page.isHidden("#key"));
         await page.click("#open");
         await page.waitForSelector("#libraries");
         await page.selectOption("#libraries", { label: "Family" });
         await page.waitForSelector("#pass");
         assert.equal(await page.inputValue("#label"), "Family");
+        libraryFailure = "identity";
+        await other.reload();
+        await other.waitForSelector('#status:text("identity changed")');
+        assert(await other.isHidden("#gallery"));
+        libraryFailure = undefined;
+        await other.click("#open");
+        await other.waitForSelector("article img");
+        libraryFailure = "auth";
+        await other.reload();
+        await other.waitForSelector('#status:text("Connector key rejected")');
+        libraryFailure = undefined;
+        await other.reload();
+        await other.waitForSelector("#pass");
+        assert.equal(await other.inputValue("#label"), "Family");
+        await other.selectOption("#saved", { label: "Work" });
+        await other.click("#open");
+        await other.waitForSelector("article img");
+        libraryFailure = "auth";
+        await other.reload();
+        await other.waitForSelector('#status:text("Connector key rejected")');
+        libraryFailure = undefined;
+        await other.fill("#key", "work-key");
+        await other.click("#open");
+        await other.waitForSelector("article img");
         await page.selectOption("#saved", { label: "Work" });
         page.once("dialog", (d) => d.accept());
         await page.click("#forget");
         await page.waitForSelector("#status:text('removed')");
+        await other.waitForSelector("#connect");
+        await other.reload();
+        await other.waitForSelector("#connect");
+        assert(await other.isHidden("#gallery"));
+        assert.equal(await other.inputValue("#saved"), "");
+        await other.close();
         assert(
             !(await page.evaluate(() =>
                 JSON.stringify([localStorage, sessionStorage]).includes(
@@ -523,7 +702,14 @@ try {
         });
         assert.deepEqual(remaining, ["newer"]);
         // Exercise a full page boundary without downloading originals.
-        await page.evaluate(async (seed) => {
+        const matrix = {
+            seed: item,
+            video: [...readFileSync("test/fixtures/65-seconds.webm")],
+        };
+        await page.evaluate(async ({ seed, video }) => {
+            const clip = URL.createObjectURL(
+                new Blob([new Uint8Array(video)], { type: "video/webm" }),
+            );
             const { mount } = await import(
                 new URL(
                     "manager.mjs",
@@ -533,16 +719,64 @@ try {
             const root = document.querySelector("#gallery");
             document.querySelector("#setup").hidden = true;
             root.hidden = false;
-            const manager = mount(root, {
-                libraryId: "matrix",
-                preview: async () => null,
-                save: async (changes) =>
-                    changes.map(({ item, patch }) => ({ ...item, ...patch })),
-            });
-            manager.update(
-                Array.from({ length: 201 }, (_, n) => ({
+            let videoReads = 0;
+            let manager;
+            window.reopenMatrix = (
+                persist = true,
+                count = 201,
+                preview = async () => null,
+                partial = false,
+            ) => {
+                manager?.destroy();
+                manager = mount(root, {
+                    libraryId: "matrix",
+                    duplicateKey: persist
+                        ? "matrix:catalog:1:duplicates"
+                        : undefined,
+                    preview,
+                    original: async (item) => {
+                        if (item.id === "0001") return null;
+                        if (item.kind === "video") {
+                            if (!window.brokenVideo) return clip;
+                            // An undecodable original followed by a failed URL renewal.
+                            root.dataset.videoReads = ++videoReads;
+                            if (videoReads > 1) return null;
+                        }
+                        return document.querySelector("link[rel=icon]").href;
+                    },
+                    save: async (changes) => {
+                        window.saveCalls = (window.saveCalls ?? 0) + 1;
+                        if (
+                            window.rejectNextEdit ||
+                            (window.rejectMove && changes[0].patch.cloudTrashed)
+                        ) {
+                            window.rejectMove = false;
+                            window.rejectNextEdit = false;
+                            throw Error("Synthetic interrupted edit");
+                        }
+                        window.lastChanges = changes.map(({ item, patch }) => ({
+                            id: item.id,
+                            patch,
+                        }));
+                        if (window.partialEdit) {
+                            window.partialEdit = false;
+                            changes = changes.slice(0, 1);
+                        }
+                        if (window.concurrentMoves) {
+                            window.concurrentMoves.push(window.lastChanges);
+                            const [{ item, patch }] = changes;
+                            return [{ ...item, ...patch, cloudTrashed: true }];
+                        }
+                        return changes.map(({ item, patch }) => ({
+                            ...item,
+                            ...patch,
+                        }));
+                    },
+                });
+                const rows = Array.from({ length: count }, (_, n) => ({
                     ...seed,
                     id: String(n).padStart(4, "0"),
+                    kind: n === 2 ? "video" : "image",
                     title: "Trial " + n,
                     name: "Trial " + n,
                     cloudTrashed: false,
@@ -557,24 +791,383 @@ try {
                               ]
                             : [],
                     payloadHash: n < 2 ? "duplicate" : undefined,
-                    tags: ["summer"],
-                    category: "Trip",
-                })),
-                true,
-            );
-        }, item);
+                    tags:
+                        n === 2 || n === 3
+                            ? []
+                            : n === 5
+                              ? ["coast", "summer"]
+                              : n === 6
+                                ? ["summer", "wave"]
+                                : ["summer"],
+                    category:
+                        n === 2 || n === 4 ? "" : n === 6 ? "Family" : "Trip",
+                }));
+                window.finishIndex = () => manager.update(rows, true);
+                if (partial) manager.update(rows.slice(0, 5), false);
+                else window.finishIndex();
+            };
+            window.reopenMatrix();
+        }, matrix);
         await page.waitForSelector('[aria-label="Edit Trial 0"]');
+        await page.click('[aria-label="Edit Trial 5"]');
+        await page.fill("dialog input[name=title]", "Updated");
+        await editorAction("Trash");
+        await page.getByText("Continue editing", { exact: true }).click();
+        assert.equal(
+            await page.inputValue("dialog input[name=title]"),
+            "Updated",
+        );
+        await page.evaluate(() => (window.rejectNextEdit = true));
+        await editorAction("Trash");
+        const saveDraft = () =>
+            page
+                .locator(
+                    'dialog[aria-label="Unsaved changes"] button:text-is("Save")',
+                )
+                .click();
+        await saveDraft();
+        await page.waitForSelector('dialog output:text("Could not save")');
+        assert.equal(
+            await page.inputValue("dialog input[name=title]"),
+            "Updated",
+        );
+        assert.equal(await page.evaluate(() => window.saveCalls), 1);
+        await page.evaluate(() => (window.rejectMove = true));
+        await editorAction("Trash");
+        await saveDraft();
+        await page.waitForFunction(() => window.saveCalls === 3);
+        await page.waitForSelector('dialog output:text("Could not save")');
+        await editorAction("Trash");
+        await page.waitForSelector(".mg-dialog[open]", { state: "hidden" });
+        await page.waitForSelector('[aria-label="Edit Trial 5"]', {
+            state: "hidden",
+        });
+        assert.deepEqual(await page.evaluate(() => window.lastChanges), [
+            { id: "0005", patch: { cloudTrashed: true } },
+        ]);
+        await page.selectOption("select[name=status]", "trash");
+        await page.click('[aria-label="Edit Updated"]');
+        await page.evaluate(() => (window.rejectNextEdit = true));
+        await editorAction("Restore");
+        await page.waitForSelector('dialog output:text("Could not save")');
+        await page.fill("dialog input[name=title]", "Discarded");
+        await editorAction("Restore");
+        await page.getByText("Discard", { exact: true }).click();
+        await page.waitForSelector("article", { state: "hidden" });
+        await page.getByText("Undo", { exact: true }).click();
+        await page.waitForSelector('[aria-label="Edit Updated"]');
+        await page.selectOption("select[name=status]", "active");
+        await page.waitForSelector('[aria-label="Edit Trial 6"]');
+        await page.evaluate(() => window.reopenMatrix());
+        await page.waitForSelector('[aria-label="Edit Trial 5"]');
+        await page.click('[aria-label="Edit Trial 5"]');
+        await page.fill("dialog input[name=title]", "Concurrent move");
+        await page.evaluate(() => (window.concurrentMoves = []));
+        await editorAction("Trash");
+        await saveDraft();
+        await page.waitForSelector(".mg-dialog[open]", { state: "hidden" });
+        assert.deepEqual(await page.evaluate(() => window.concurrentMoves), [
+            [{ id: "0005", patch: { title: "Concurrent move" } }],
+        ]);
+        await page.evaluate(() => {
+            delete window.concurrentMoves;
+            window.reopenMatrix();
+        });
+        await page.waitForSelector('[aria-label="Edit Trial 5"]');
+        const editPair = async () => {
+            for (const n of [5, 6])
+                await page
+                    .getByLabel("Select Trial " + n, { exact: true })
+                    .check();
+            await page.click("button:text-is('Edit labels')");
+        };
+        await editPair();
+        const tagField = page.locator("dialog input[name=tags]");
+        const coast = page.locator('.mg-current-tags button:text-is("coast")');
+        const summer = page.locator(
+            '.mg-current-tags button:text-is("summer")',
+        );
+        const pressed = (button) => button.getAttribute("aria-pressed");
+        assert.equal(await tagField.inputValue(), "summer");
+        assert.equal(await page.inputValue("dialog input[name=category]"), "");
+        assert.equal(await pressed(summer), "true");
+        assert.equal(await pressed(coast), "mixed");
+        assert.notEqual(
+            await coast.evaluate((el) => getComputedStyle(el).backgroundColor),
+            await summer.evaluate((el) => getComputedStyle(el).backgroundColor),
+        );
+        await tagField.fill(", summer");
+        await tagField.evaluate((input) => input.setSelectionRange(0, 0));
+        await page.keyboard.type("wa");
+        assert.equal(await tagField.inputValue(), "wa, summer");
+        assert.equal(
+            await tagField.evaluate((input) => input.selectionStart),
+            2,
+        );
+        assert.deepEqual(
+            await page.locator("dialog .mg-options button").allTextContents(),
+            ["wave"],
+        );
+        await tagField.press("ArrowDown");
+        await tagField.press("Enter");
+        assert.equal(await tagField.inputValue(), "wave, summer");
+        await tagField.fill("summer, COAST");
+        assert.equal(await pressed(coast), "true");
+        await tagField.fill("summer");
+        assert.equal(await pressed(coast), "mixed");
+        await coast.click();
+        assert.equal(await pressed(coast), "true");
+        assert.equal(await tagField.inputValue(), "summer, coast, ");
+        await coast.click();
+        assert.equal(await pressed(coast), "false");
+        assert.equal(await tagField.inputValue(), "summer, ");
+        await tagField.fill("summer");
+        await tagField.blur();
+        await page.keyboard.press("Escape");
+        await page.getByText("Continue editing", { exact: true }).click();
+        await page.click("dialog .mg-primary");
+        await page.waitForSelector('footer output:text("Saved 1 of 1")');
+        assert.deepEqual(await page.evaluate(() => window.lastChanges), [
+            { id: "0005", patch: { tags: ["summer"] } },
+        ]);
+        await page.getByText("Undo", { exact: true }).click();
+        await page.waitForFunction(() =>
+            window.lastChanges[0].patch.tags.includes("coast"),
+        );
+        const selectedIds = () =>
+            page
+                .locator("article input:checked")
+                .evaluateAll((boxes) => boxes.map((box) => box.value));
+        assert.deepEqual(await selectedIds(), []);
+        assert.equal(
+            await page
+                .locator(".mg-selection button:text-is('Edit labels')")
+                .count(),
+            0,
+        );
+        await editPair();
+        await coast.click();
+        await coast.click();
+        await coast.click();
+        await tagField.fill("summer");
+        assert.equal(await pressed(coast), "mixed");
+        await coast.click();
+        await tagField.focus();
+        await tagField.press("End");
+        await page.keyboard.type("extra");
+        assert.equal(await tagField.inputValue(), "summer, coast, extra");
+        await tagField.fill("summer, coast");
+        await page.click("dialog .mg-primary");
+        await page.waitForSelector(".mg-dialog[open]", { state: "hidden" });
+        assert.deepEqual(await page.evaluate(() => window.lastChanges), [
+            { id: "0006", patch: { tags: ["coast", "summer", "wave"] } },
+        ]);
+        assert.deepEqual(await selectedIds(), []);
+        await page.getByText("Undo", { exact: true }).click();
+        await page.waitForFunction(
+            () => window.lastChanges[0].patch.tags.length === 2,
+        );
+        await editPair();
+        assert.equal(await pressed(coast), "mixed");
+        await summer.click();
+        assert.equal(await tagField.inputValue(), "");
+        const beforeValidation = await page.evaluate(() => window.saveCalls);
+        await tagField.fill(
+            "new, " + Array.from({ length: 49 }, (_, i) => i).join(","),
+        );
+        await page.click("dialog .mg-primary");
+        await page.waitForSelector('dialog output:text("more than 50 tags")');
+        assert.equal(
+            await tagField
+                .inputValue()
+                .then((value) => value.split(",").length),
+            50,
+        );
+        assert.equal(
+            await page.evaluate(() => window.saveCalls),
+            beforeValidation,
+        );
+        await tagField.fill("new");
+        await page.evaluate(() => (window.rejectNextEdit = true));
+        await page.click("dialog .mg-primary");
+        await page.waitForSelector('dialog output:text("Could not save")');
+        assert.deepEqual(await selectedIds(), ["0005", "0006"]);
+        assert.equal(await tagField.inputValue(), "new");
+        assert.equal(await pressed(coast), "mixed");
+        await page.click("dialog .mg-primary");
+        await page.waitForSelector('footer output:text("Saved 2 of 2")');
+        assert.deepEqual(await page.evaluate(() => window.lastChanges), [
+            { id: "0005", patch: { tags: ["coast", "new"] } },
+            { id: "0006", patch: { tags: ["new", "wave"] } },
+        ]);
+        await page.getByText("Undo", { exact: true }).click();
+        await page.waitForFunction(() =>
+            window.lastChanges[0].patch.tags.includes("summer"),
+        );
+        assert.deepEqual(await page.evaluate(() => window.lastChanges), [
+            { id: "0005", patch: { tags: ["coast", "summer"] } },
+            { id: "0006", patch: { tags: ["summer", "wave"] } },
+        ]);
+        await page.click('[aria-label="Edit Trial 5"]');
+        const editorCheck = page.getByLabel("Select item", { exact: true });
+        await editorCheck.check();
+        assert(
+            await editorCheck.evaluate((box) => document.activeElement !== box),
+        );
+        await page.fill("dialog input[name=title]", "Discard me");
+        await page.keyboard.press("Escape");
+        await page.getByText("Discard", { exact: true }).click();
+        assert.deepEqual(await selectedIds(), ["0005"]);
+        await page.click('[aria-label="Edit Trial 5"]');
+        assert(await editorCheck.isChecked());
+        await page.fill("dialog textarea", "Keep selection");
+        await page.click("dialog .mg-primary");
+        await page.waitForSelector(".mg-dialog[open]", { state: "hidden" });
+        assert.deepEqual(await selectedIds(), ["0005"]);
+        await page.evaluate(() =>
+            window.reopenMatrix(true, 201, undefined, true),
+        );
+        await page.waitForSelector(
+            '.mg-selection:text("Waiting for selected items")',
+        );
+        await page.getByLabel("Select Trial 3", { exact: true }).check();
+        assert.equal(
+            await page.locator('button:text-is("Edit labels")').count(),
+            0,
+        );
+        await page.evaluate(() => window.finishIndex());
+        await page.waitForSelector('[aria-label="Edit Trial 5"]');
+        assert.deepEqual(await selectedIds(), ["0003", "0005"]);
+        await page.getByLabel("Select Trial 3", { exact: true }).uncheck();
+        await page.getByLabel("Select Trial 6", { exact: true }).check();
+        await page.click("button:text-is('Edit labels')");
+        await tagField.fill("shared");
+        await page.evaluate(() => (window.partialEdit = true));
+        await page.click("dialog .mg-primary");
+        await page.waitForSelector('footer output:text("Saved 1 of 2")');
+        await page.waitForSelector(".mg-dialog[open]", { state: "hidden" });
+        assert.deepEqual(await selectedIds(), ["0006"]);
+        const beforeNoop = await page.evaluate(() => window.saveCalls);
+        await page.click("button:text-is('Edit labels')");
+        await page.click("dialog .mg-primary");
+        assert.deepEqual(await selectedIds(), []);
+        assert.equal(await page.evaluate(() => window.saveCalls), beforeNoop);
+        const type = page.locator(".mg-tools > select[name=kind]");
+        await type.selectOption("video");
+        await page.waitForSelector(
+            'article:only-child .mg-duration:text-is("1:05")',
+        );
+        await page.evaluate(() => window.reopenMatrix());
+        await page.waitForSelector(
+            'article:only-child .mg-duration:text-is("1:05")',
+        );
+        assert.equal(await type.inputValue(), "video");
+        for (const size of ["Large", "Small", "Medium"]) {
+            await page.getByLabel("Thumbnail size").first().selectOption(size);
+            const badge = await page.locator(".mg-duration").boundingBox();
+            const thumb = await page
+                .locator('[aria-label="Edit Trial 2"]')
+                .boundingBox();
+            const menu = await page.locator("article summary").boundingBox();
+            assert(
+                Math.abs(
+                    badge.x + badge.width / 2 - thumb.x - thumb.width / 2,
+                ) < 1,
+            );
+            assert(
+                Math.abs(thumb.y + thumb.height - badge.y - badge.height - 4) <
+                    1,
+            );
+            assert(badge.x + badge.width < menu.x);
+            await page.click("article summary");
+            await page
+                .locator('article [aria-label="Rotate left"]')
+                .click({ trial: true });
+            await page.keyboard.press("Escape");
+        }
+        await type.selectOption("image");
+        await page.waitForSelector('[aria-label="Edit Trial 0"]');
+        assert.equal(await page.locator(".mg-duration").count(), 0);
+        assert.equal(
+            await page.locator('[aria-label="Edit Trial 2"]').count(),
+            0,
+        );
+        await page.click(".mg-tools summary");
+        await page.selectOption("select[name=tag]", { label: "Untagged" });
+        await page.waitForSelector(
+            'article:only-child [aria-label="Edit Trial 3"]',
+        );
+        await type.selectOption("");
+        await page.waitForFunction(
+            () => document.querySelectorAll("article").length === 2,
+        );
+        await page.selectOption("select[name=category]", {
+            label: "Uncategorized",
+        });
+        await page.waitForFunction(
+            () => document.querySelectorAll("article").length === 1,
+        );
+        await page.waitForSelector('[aria-label="Edit Trial 2"]');
+        await page.waitForSelector(".mg-duration");
+        await page.evaluate(() => (window.brokenVideo = true));
+        await page.click('[aria-label="Edit Trial 2"]');
+        await page.waitForSelector('.mg-media:text-is("Original unavailable")');
+        assert.equal(
+            await page.getAttribute("#gallery", "data-video-reads"),
+            "2",
+        );
+        await page.keyboard.press("Escape");
+        await page.evaluate(() => (window.brokenVideo = false));
+        const action = async (name) => {
+            await page.click("article summary");
+            await page.click('article [aria-label="' + name + '"] svg');
+        };
+        await page.click("article summary");
+        await page.keyboard.press("Escape");
+        assert(await page.isHidden('article [aria-label="Trash"]'));
+        await action("Rotate left");
+        await page.waitForSelector('article [data-rotation="270"]');
+        await action("Rotate right");
+        await page.waitForSelector('article [data-rotation="0"]');
+        await action("Trash");
+        await page.waitForSelector("article", { state: "hidden" });
+        await page.selectOption("select[name=status]", "trash");
+        await page.locator("article input").check();
+        assert.equal(
+            await page.getByText("Mark as duplicates", { exact: true }).count(),
+            0,
+        );
+        await action("Restore");
+        await page.waitForSelector("article", { state: "hidden" });
+        await page.selectOption("select[name=tag]", { label: "All tags" });
+        await page.selectOption("select[name=category]", {
+            label: "All categories",
+        });
+        await page.click(".mg-tools summary");
         await page.selectOption("select[name=status]", "duplicates");
         await page.waitForFunction(
             () => document.querySelectorAll("article").length === 2,
         );
         await page.selectOption("select[name=album]", "sea");
         await page.click('[aria-label="Edit Trial 0"]');
-        await page.click("dialog button:text-is('Fullscreen')");
+        await editorAction("Rotate left");
+        await page.waitForSelector('.mg-media[data-rotation="270"] img');
+        const frame = await page.locator(".mg-media").boundingBox();
+        const rotated = await page.locator(".mg-media img").boundingBox();
+        for (const key of ["x", "y", "width", "height"])
+            assert(Math.abs(frame[key] - rotated[key]) < 1, key);
+        await page.click('dialog [aria-label="View fullscreen"]');
         await page.keyboard.press("ArrowRight");
         await page.waitForSelector('dialog.mg-full[aria-label="Trial 1"]');
-        await page.click("button:text-is('Exit fullscreen')");
-        await page.click("dialog button:text-is('Rotate right')");
+        await page.waitForSelector(
+            '.mg-stage :text-is("Original unavailable")',
+        );
+        await page.click('dialog [aria-label="Exit fullscreen"]');
+        await page.click("dialog .mg-original button");
+        await page.waitForSelector(
+            "dialog output:text('Original unavailable')",
+        );
+        await editorAction("Rotate right");
         await page.waitForSelector('.mg-stage [data-rotation="90"]');
         await page.click("button:text-is('Edit date')");
         await page.fill("input[name=date]", "2026-02-02T01:02:03+02:00");
@@ -593,10 +1186,15 @@ try {
             .locator('select[aria-label="Thumbnail size"]')
             .first()
             .selectOption("Large");
-        await page.locator("article input").first().check();
+        await page.getByLabel("Select Trial 7", { exact: true }).check();
         await page.locator('button:text-is("Last")').last().click();
         await page.locator("article input").last().check();
-        await page.click("button:text-is('Replace labels')");
+        await page.click("button:text-is('Edit labels')");
+        assert.equal(
+            await page.inputValue("dialog input[name=category]"),
+            "Trip",
+        );
+        assert.equal(await tagField.inputValue(), "summer");
         await page.fill("dialog input[name=category]", "Tr");
         await page.keyboard.press("ArrowDown");
         await page.keyboard.press("Enter");
@@ -618,6 +1216,283 @@ try {
             () =>
                 document.querySelector("nav input[type=number]").value === "1",
         );
+        const sizes = page.getByLabel("Items per page");
+        const cards = page.locator("article");
+        const countCards = (n) =>
+            page.waitForFunction(
+                (count) =>
+                    document.querySelectorAll("article").length === count,
+                n,
+            );
+        await sizes.last().selectOption("50");
+        await countCards(50);
+        assert.equal(await sizes.first().inputValue(), "50");
+        await sizes.first().selectOption("100");
+        await countCards(100);
+        await sizes.last().selectOption("20");
+        await countCards(20);
+        await page.getByLabel("Select Trial 2", { exact: true }).check();
+        assert(
+            await page
+                .getByText("Mark as duplicates", { exact: true })
+                .isDisabled(),
+        );
+        await page.locator('button:text-is("Next")').first().click();
+        assert.equal(
+            await page.locator("nav input[type=number]").first().inputValue(),
+            "21",
+        );
+        await page.getByLabel("Select Trial 25", { exact: true }).check();
+        await page.getByLabel("Select Trial 26", { exact: true }).check();
+        await page.getByText("Mark as duplicates", { exact: true }).click();
+        await page.waitForSelector(
+            'footer output:text("Duplicate links updated in this browser")',
+        );
+        await page.selectOption("select[name=status]", "duplicates");
+        await countCards(5);
+        assert.deepEqual(await cards.locator("small").allTextContents(), [
+            "Group duplicate",
+            "Group duplicate",
+            "Linked 0002",
+            "Linked 0002",
+            "Linked 0002",
+        ]);
+        await page.getByText("Undo", { exact: true }).click();
+        await countCards(2);
+        await page.getByText("Redo", { exact: true }).click();
+        await countCards(5);
+        await page.evaluate(() => window.reopenMatrix());
+        await countCards(5);
+        assert.equal(await sizes.last().inputValue(), "20");
+        for (const n of [2, 25, 26])
+            await page.getByLabel("Select Trial " + n, { exact: true }).check();
+        await page.getByText("Remove duplicate links", { exact: true }).click();
+        await countCards(2);
+        await sizes.first().selectOption("0");
+        assert.equal(await sizes.last().inputValue(), "0");
+        await page.selectOption("select[name=status]", "active");
+        await page.waitForSelector('[aria-label="Edit Trial 2"]');
+        await page.locator('button:text-is("Last")').first().click();
+        const visibleIds = () =>
+            page.locator(".mg-grid").evaluate((grid) => {
+                const box = grid.getBoundingClientRect();
+                return [...grid.children]
+                    .filter((card) => {
+                        const rect = card.getBoundingClientRect();
+                        return rect.bottom > box.top && rect.top < box.bottom;
+                    })
+                    .map((card) => card.querySelector("input").value);
+            });
+        await page
+            .locator(".mg-grid")
+            .evaluate((grid) => (grid.scrollTop = grid.scrollHeight * 0.65));
+        const [anchor] = await visibleIds();
+        await sizes.first().selectOption("20");
+        await countCards(20);
+        assert((await visibleIds()).includes(anchor));
+        await page.locator('button:text-is("Last")').first().click();
+        await page.locator('button:text-is("Previous")').first().click();
+        assert.equal(
+            await page.locator("nav input[type=number]").first().inputValue(),
+            "181",
+        );
+        await page.getByText("Select page", { exact: true }).click();
+        await page.getByText("Mark as duplicates", { exact: true }).click();
+        await page.waitForSelector('button:text-is("Clear selection")', {
+            state: "hidden",
+        });
+        await page.selectOption("select[name=status]", "duplicates");
+        await page.waitForSelector('article small:text("Linked")');
+        // The last aligned page contains one of the two automatic matches.
+        await page.waitForSelector('.mg-count:text("21 matches")');
+        await page.locator('button:text-is("Last")').first().click();
+        await page.evaluate(() => window.reopenMatrix());
+        await page.waitForSelector('article small:text("Linked")');
+        assert.equal(
+            await page.locator("nav input[type=number]").first().inputValue(),
+            "2",
+        );
+        await page.evaluate(async () => {
+            const app = document.querySelector("script[type=module]").src;
+            const { saveLinks, clearLibrary, get } = await import(
+                new URL("storage.mjs", app)
+            );
+            const key = "matrix:catalog:1:duplicates";
+            if (await saveLinks(key, 0, new Map()))
+                throw Error("Stale duplicate edit accepted");
+            if ((await get(key)).version !== 5)
+                throw Error("Unexpected link version");
+            await clearLibrary("matrix");
+            if (await get(key)) throw Error("Forget retained manual links");
+        });
+        await page.evaluate(() => window.reopenMatrix(false));
+        await countCards(2);
+        await page.getByText("Select page", { exact: true }).click();
+        await page.getByText("Mark as duplicates", { exact: true }).click();
+        await page.waitForSelector('footer output:text("session only")');
+        await page.getByText("Select page", { exact: true }).click();
+        await page.getByText("Remove duplicate link", { exact: true }).click();
+        await page.waitForSelector('button:text-is("Clear selection")', {
+            state: "hidden",
+        });
+        assert.equal(await cards.count(), 2);
+        if (width === 1280) {
+            await page.evaluate(() => {
+                const read = IDBObjectStore.prototype.get;
+                IDBObjectStore.prototype.get = function (key) {
+                    if (key === "matrix:catalog:1:duplicates") {
+                        IDBObjectStore.prototype.get = read;
+                        throw Error("Simulated unavailable storage");
+                    }
+                    return read.call(this, key);
+                };
+                window.reopenMatrix();
+            });
+            await page.waitForSelector(
+                'footer output:text("Could not load manual duplicate links")',
+            );
+            await countCards(2);
+            await page.getByText("Select page", { exact: true }).click();
+            assert(
+                await page
+                    .getByText("Mark as duplicates", { exact: true })
+                    .isDisabled(),
+            );
+            await page.evaluate(() => window.reopenMatrix());
+            await countCards(2);
+            assert.equal((await selectedIds()).length, 2);
+            await page.evaluate(() => {
+                const write = IDBObjectStore.prototype.put;
+                IDBObjectStore.prototype.put = function (value, key) {
+                    if (key === "matrix:catalog:1:duplicates") {
+                        IDBObjectStore.prototype.put = write;
+                        this.transaction.abort();
+                        return;
+                    }
+                    return write.call(this, value, key);
+                };
+            });
+            await page.getByText("Mark as duplicates", { exact: true }).click();
+            await page.waitForSelector(
+                'footer output:text("Could not save duplicate links")',
+            );
+            assert.equal(
+                await page.locator("article input:checked").count(),
+                2,
+            );
+            assert(await page.getByText("Undo", { exact: true }).isDisabled());
+            await page.evaluate(() => window.reopenMatrix(false, 641));
+            await countCards(2);
+            await page.selectOption("select[name=status]", "active");
+            await sizes.first().selectOption("100");
+            await countCards(100);
+            for (let i = 0; i < 7; i++) {
+                if (i)
+                    await page
+                        .locator('button:text-is("Next")')
+                        .first()
+                        .click();
+                await page.getByText("Select page", { exact: true }).click();
+            }
+            await page.waitForSelector('.mg-selection:text("640 selected")');
+            await page.waitForSelector(
+                'footer output:text("Select up to 640 items")',
+            );
+            assert.equal(
+                await page.locator("article input:checked").count(),
+                99,
+            );
+        }
+        if (process.argv.includes("--measure")) {
+            await page.evaluate(async (seed) => {
+                const app = document.querySelector("script[type=module]").src;
+                const { transaction } = await import(
+                    new URL("storage.mjs", app)
+                );
+                const { library } = await import(new URL("library.mjs", app));
+                const config = {
+                    id: "warm",
+                    catalogId: "test",
+                    generation: "1",
+                    persist: true,
+                };
+                const data = library(
+                    config,
+                    () => {
+                        throw Error("Unexpected warm cache miss");
+                    },
+                    new AbortController().signal,
+                );
+                const icon = await fetch(
+                    document.querySelector("link[rel=icon]").href,
+                );
+                const blob = await icon.blob();
+                const { recipe, sha256 } = seed.thumbnails[320];
+                await transaction("previews", (store) => {
+                    for (let i = 0; i < 420; i++) {
+                        const id = String(i).padStart(4, "0");
+                        store.put(
+                            { blob, time: Date.now() },
+                            ["warm", "test", "1", id, 320, recipe, sha256].join(
+                                ":",
+                            ),
+                        );
+                    }
+                });
+                sessionStorage.setItem(
+                    "gallery.view.matrix",
+                    JSON.stringify({ fixed: 20, sort: [["date", 1]] }),
+                );
+                window.reopenMatrix(false, 50000, data.preview);
+            }, item);
+            await page.waitForSelector('.mg-count:text("50000 matches")');
+            const decoded = () =>
+                page.waitForFunction(() => {
+                    const images = document.querySelectorAll(
+                        "article > button:first-child",
+                    );
+                    return (
+                        images.length === 20 &&
+                        [...images].every(
+                            (button) =>
+                                button.getBoundingClientRect().top >=
+                                    document
+                                        .querySelector(".mg-grid")
+                                        .getBoundingClientRect().bottom ||
+                                button.querySelector("img")?.naturalWidth > 0,
+                        )
+                    );
+                });
+            await decoded();
+            const timings = [];
+            for (let i = 1; i <= 20; i++) {
+                const start = await page
+                    .locator('button:text-is("Next")')
+                    .first()
+                    .evaluate((button) => {
+                        const before = performance.now();
+                        button.click();
+                        return before;
+                    });
+                await decoded();
+                timings.push(
+                    await page.evaluate((t) => performance.now() - t, start),
+                );
+                assert.equal(
+                    await page
+                        .locator("nav input[type=number]")
+                        .first()
+                        .inputValue(),
+                    String(1 + 20 * i),
+                );
+            }
+            console.log(
+                "50,000 rows, 20 cached page changes, p95 ms",
+                width,
+                Math.round(timings.sort((a, b) => a - b)[18]),
+            );
+        }
+        assert.deepEqual(publisherRequests, []);
         assert.deepEqual(errors, []);
         console.log("Browser pass at", width, "px");
         await context.close();

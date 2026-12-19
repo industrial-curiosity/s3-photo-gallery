@@ -1,4 +1,9 @@
+import { videoLengths } from "./manager-duration.mjs";
+import { linked, linkChanges } from "./manager-duplicates.mjs";
+import { get as readLocal, saveLinks } from "./storage.mjs";
+import { icon, mediaMenu } from "./manager-icons.mjs";
 import { ask, edit } from "./manager-editor.mjs";
+const selectionLimit = 640;
 const sizes = { Large: 40, Medium: 160, Small: 640 };
 const fields = {
     date: "Capture date",
@@ -8,8 +13,11 @@ const fields = {
     size: "File size",
     title: "Title",
 };
-export function page(count, cap, columns, start) {
-    const limit = Math.max(1, Math.floor(cap / columns)) * columns;
+const pageSizes = [20, 50, 100];
+export function page(count, cap, columns, start, fixed) {
+    const limit = pageSizes.includes(fixed)
+        ? fixed
+        : Math.max(1, Math.floor(cap / columns)) * columns;
     const last = Math.max(0, count - limit);
     return { limit, last, start: Math.min(last, Math.max(0, start)) };
 }
@@ -37,7 +45,10 @@ function push(history, changes) {
     )
         history.shift();
 }
-export function mount(root, { libraryId, preview, original, save, current }) {
+export function mount(
+    root,
+    { libraryId, duplicateKey, preview, original, save, current },
+) {
     root.classList.add("mg");
     const key = "gallery.view." + libraryId;
     let view = {
@@ -46,15 +57,25 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         size: "Medium",
         start: 0,
     };
+    const selection = new Set();
     try {
-        Object.assign(view, JSON.parse(sessionStorage.getItem(key)));
+        const { selected, ...saved } =
+            JSON.parse(sessionStorage.getItem(key)) ?? {};
+        Object.assign(view, saved);
+        if (
+            Array.isArray(selected) &&
+            selected.length <= selectionLimit &&
+            selected.every((id) => typeof id === "string")
+        )
+            for (const id of selected) selection.add(id);
     } catch {}
+    if (!pageSizes.includes(view.fixed)) view.fixed = 0;
     root.innerHTML = `<div class="mg-tools"><input type="search" placeholder="Search photos and videos" aria-label="Search" name="q">
  <select aria-label="View" name="status"><option value="active">Library</option><option value="trash">Trash</option><option value="duplicates">Duplicates</option></select>
  <select aria-label="Album" name="album"></select>
+ <select name="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
  <details><summary>Filters &amp; sort</summary>
  <div class="mg-filters"><select name="category" aria-label="Category"></select><select name="tag" aria-label="Tag"></select>
- <select name="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
  <label>From <input type="date" name="from"></label><label>To <input type="date" name="to"></label></div>
  <div class="mg-sort"></div></details></div>
  <div class="mg-count"></div><div class="mg-selection"></div><nav></nav><div class="mg-grid" tabindex="0"></div><nav></nav><footer><output role="status"></output></footer>`;
@@ -68,19 +89,41 @@ export function mount(root, { libraryId, preview, original, save, current }) {
     );
     const undo = [],
         redo = [],
-        selection = new Set(),
         categories = new Set();
     let records = new Map(),
         ids = [],
         complete = false,
         request = 0,
-        columns = 1,
         pending = false,
         editor,
         disposed = false,
         facets = { tags: [], categories: [] };
     const channel = new BroadcastChannel(key);
-    channel.onmessage = () => {
+    let links = new Map(),
+        version = 0,
+        labels,
+        loaded = !duplicateKey,
+        loadingLinks = Boolean(duplicateKey),
+        linksChanged = false;
+    async function loadLinks() {
+        try {
+            const saved = await readLocal(duplicateKey);
+            if (disposed || (saved?.version ?? 0) < version) return;
+            links = saved?.links ?? new Map();
+            version = saved?.version ?? 0;
+            loaded = true;
+            linksChanged = true;
+        } catch {
+            notice.textContent =
+                "Could not load manual duplicate links. Reopen the library to retry.";
+        } finally {
+            loadingLinks = false;
+            if (!disposed && (records.size || complete)) query();
+        }
+    }
+    if (duplicateKey) loadLinks();
+    channel.onmessage = ({ data }) => {
+        if (duplicateKey && data === duplicateKey) loadLinks();
         undo.length = redo.length = 0;
         historyButtons();
     };
@@ -88,7 +131,11 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         try {
             sessionStorage.setItem(
                 key,
-                JSON.stringify({ ...view, scroll: grid.scrollTop }),
+                JSON.stringify({
+                    ...view,
+                    scroll: grid.scrollTop,
+                    selected: [...selection],
+                }),
             );
         } catch {}
     }
@@ -98,11 +145,13 @@ export function mount(root, { libraryId, preview, original, save, current }) {
     };
     function query(reindex = false) {
         worker.postMessage({
+            manual: linksChanged ? links : undefined,
             items: reindex ? [...records.values()] : undefined,
             filters: view,
             complete,
             request: ++request,
         });
+        linksChanged = false;
     }
     function change(name, value) {
         view[name] = value;
@@ -112,11 +161,18 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         }
         view.start = view.scroll = 0;
         selection.clear();
+        remember();
         query();
     }
     for (const el of root.querySelectorAll("[name]")) {
         el.value = view[el.name] || "";
-        el.oninput = () => change(el.name, el.value);
+        el.oninput = () =>
+            change(
+                el.name,
+                el.selectedOptions?.[0]?.hasAttribute("data-missing")
+                    ? null
+                    : el.value,
+            );
     }
     function sortControls() {
         const row = get(".mg-sort");
@@ -168,7 +224,7 @@ export function mount(root, { libraryId, preview, original, save, current }) {
             );
     }
     sortControls();
-    function choices(name, title, entries) {
+    function choices(name, title, entries, missing) {
         const el = get("[name=" + name + "]");
         el.replaceChildren(
             new Option(title, ""),
@@ -177,6 +233,13 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         if (view[name] && !entries.some(([v]) => v === view[name]))
             el.add(new Option(view[name], view[name]));
         el.value = view[name] || "";
+        if (missing) {
+            // null represents a missing label, distinct from All and every user label.
+            const option = new Option(missing, "");
+            option.setAttribute("data-missing", "");
+            el.add(option, 1);
+            if (view[name] === null) option.selected = true;
+        }
     }
     function reindex() {
         const tags = new Set();
@@ -188,18 +251,25 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         choices(
             "category",
             "All categories",
-            facets.categories.map((v) => [v, v]),
+            facets.categories.map((v) => [
+                v,
+                v === "Uncategorized" ? "“" + v + "”" : v,
+            ]),
+            "Uncategorized",
         );
         choices(
             "tag",
             "All tags",
-            facets.tags.map((v) => [v, v]),
+            facets.tags.map((v) => [v, v === "Untagged" ? "“" + v + "”" : v]),
+            "Untagged",
         );
         query(true);
     }
     worker.onmessage = ({ data }) => {
         if (data.request !== request) return;
+        if (loadingLinks && view.status === "duplicates") return;
         ids = data.ids;
+        labels = data.labels;
         view.album = data.album;
         choices("album", "All albums", data.albums);
         for (const el of root.querySelectorAll("input[type=date]")) {
@@ -238,7 +308,10 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         image.alt = item.title || item.name;
         image.controls = true;
         const failure = () => {
-            if (!stopped) container.textContent = "Preview unavailable";
+            if (!stopped)
+                container.textContent = large
+                    ? "Original unavailable"
+                    : "Preview unavailable";
         };
         let renewed = false;
         image.onerror = async () => {
@@ -249,7 +322,7 @@ export function mount(root, { libraryId, preview, original, save, current }) {
             const playing = !image.paused;
             try {
                 const signed = await original(item);
-                if (stopped) return;
+                if (!signed || stopped) return failure();
                 image.onloadedmetadata = () => {
                     image.currentTime = position;
                     if (playing)
@@ -264,17 +337,17 @@ export function mount(root, { libraryId, preview, original, save, current }) {
             observer?.disconnect();
             if (stopped) return;
             try {
-                url = await preview(item, large ? 1280 : 320);
+                const source = large
+                    ? await original(item)
+                    : await preview(item, 320);
+                if (!source) return failure();
+                if (!large) url = source;
                 if (stopped) {
                     if (url) URL.revokeObjectURL(url);
                     return;
                 }
-                if (image.tagName === "VIDEO") {
-                    if (url) image.poster = url;
-                    image.src = await original(item);
-                } else if (url) image.src = url;
-                else return failure();
-                if (!stopped) container.replaceChildren(image);
+                image.src = source;
+                container.replaceChildren(image);
             } catch {
                 failure();
             }
@@ -321,6 +394,12 @@ export function mount(root, { libraryId, preview, original, save, current }) {
             navigate,
             media,
             full,
+            selected: selection.has(item.id),
+            selectItem(on, output) {
+                toggle(item.id, on, output);
+                syncSelection();
+                return selection.has(item.id);
+            },
         });
     }
     function selectedControls() {
@@ -341,10 +420,52 @@ export function mount(root, { libraryId, preview, original, save, current }) {
             ),
             selection.size + " selected",
         );
+        const clear = button("Clear selection", () => {
+            selection.clear();
+            syncSelection();
+        });
+        // Never send a subset while the worker is still restoring saved IDs.
+        if (
+            !complete &&
+            selection.size &&
+            (items.length !== selection.size ||
+                items.some((item) => !ids.includes(item.id)))
+        ) {
+            bar.append("Waiting for selected items…", clear);
+            return;
+        }
+        if (items.length && view.status !== "trash") {
+            const selected = items.map((item) => item.id);
+            const remove = linked(links, selected);
+            const action = button(
+                remove
+                    ? items.length === 2
+                        ? "Remove duplicate link"
+                        : "Remove duplicate links"
+                    : "Mark as duplicates",
+                () => changeLinks(linkChanges(links, selected, remove)),
+                !loaded ||
+                    items.length < 2 ||
+                    items.some((item) => item.cloudTrashed),
+            );
+            action.title = duplicateKey
+                ? "Saved in this browser only"
+                : "Kept until you close this library";
+            bar.append(action);
+        }
         if (items.length)
             bar.append(
-                button("Replace labels", () => {
-                    editor = edit(root, { items, bulk: true, facets, commit });
+                button("Edit labels", () => {
+                    editor = edit(root, {
+                        items,
+                        bulk: true,
+                        facets,
+                        commit,
+                        onSaved: (retry) =>
+                            deselect(
+                                items.filter((item) => !retry.has(item.id)),
+                            ),
+                    });
                 }),
                 button(
                     view.status === "trash"
@@ -358,22 +479,25 @@ export function mount(root, { libraryId, preview, original, save, current }) {
                             })),
                         ),
                 ),
-                button("Clear selection", () => {
-                    selection.clear();
-                    syncSelection();
-                }),
+                clear,
             );
     }
-    function toggle(id, on) {
+    function toggle(id, on, output = notice) {
         if (!on) selection.delete(id);
-        else if (selection.size < 640) selection.add(id);
-        else notice.textContent = "Select up to 640 items.";
+        else if (selection.size < selectionLimit) selection.add(id);
+        else output.textContent = "Select up to " + selectionLimit + " items.";
+    }
+    function deselect(items) {
+        for (const { id } of items) selection.delete(id);
+        syncSelection();
     }
     function syncSelection() {
+        remember();
         for (const box of grid.querySelectorAll("input"))
             box.checked = selection.has(box.value);
         selectedControls();
     }
+    const showLength = videoLengths(grid, original);
     function card(item, index) {
         const el = document.createElement("article");
         const title = item.title || item.name;
@@ -388,59 +512,61 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         };
         const thumb = button("", () => open(index));
         thumb.setAttribute("aria-label", "Edit " + title);
-        releases.push(media(thumb, item));
+        const releasePreview = media(thumb, item);
         const caption = button("", () => open(index));
         caption.textContent = (item.kind === "video" ? "▶ " : "") + title;
         caption.title = title;
-        const menu = document.createElement("details");
-        menu.innerHTML =
-            '<summary aria-label="Item actions">•••</summary><div></div>';
-        menu.lastChild.append(
-            button("Fullscreen", () => open(index, true)),
-            button(item.cloudTrashed ? "Restore" : "Trash", () =>
-                commit([{ item, patch: { cloudTrashed: !item.cloudTrashed } }]),
-            ),
-        );
-        for (const [label, delta] of [
-            ["Rotate left", 270],
-            ["Rotate right", 90],
-        ])
-            menu.lastChild.append(
-                button(label, () =>
-                    commit([
-                        {
-                            item,
-                            patch: {
-                                rotation: ((item.rotation || 0) + delta) % 360,
-                            },
+        const menu = mediaMenu(
+            item.cloudTrashed,
+            (degrees) =>
+                commit([
+                    {
+                        item,
+                        patch: {
+                            rotation: ((item.rotation || 0) + degrees) % 360,
                         },
-                    ]),
-                ),
-            );
-        el.append(thumb, box, caption, menu);
-        if (view.status === "duplicates") {
+                    },
+                ]),
+            (cloudTrashed) => commit([{ item, patch: { cloudTrashed } }]),
+        );
+        const expand = icon(
+            button("", () => open(index, true)),
+            "View fullscreen",
+        );
+        expand.classList.add("mg-expand");
+        el.append(thumb, box, caption, menu, expand);
+        const releaseLength = item.kind === "video" && showLength(el, item);
+        releases.push(() => {
+            releasePreview();
+            if (releaseLength) releaseLength();
+        });
+        if (labels?.has(item.id)) {
             const group = document.createElement("small");
-            group.textContent = "Group " + item.payloadHash.slice(0, 10);
+            group.textContent = labels.get(item.id);
             el.append(group);
         }
         return el;
     }
-    function draw(position, scroll = 0) {
-        columns = Math.max(
+    function columnCount() {
+        return Math.max(
             1,
             Math.min(
                 sizes[view.size],
                 Math.floor(
                     (grid.clientWidth + 12) /
-                        { Large: 396, Medium: 198, Small: 99 }[view.size],
+                        { Large: 396, Medium: 198, Small: 124 }[view.size],
                 ),
             ),
         );
+    }
+    function draw(position, scroll = 0, anchor) {
+        const columns = columnCount();
         const { start, last, limit } = page(
             ids.length,
             sizes[view.size],
             columns,
             position,
+            view.fixed,
         );
         if (complete) view.start = start;
         grid.style.gridTemplateColumns =
@@ -454,9 +580,33 @@ export function mount(root, { libraryId, preview, original, save, current }) {
         );
         if (!ids.length)
             grid.textContent = complete ? "No matches" : "Loading library…";
+        if (anchor !== undefined) {
+            const card = grid.children[anchor - start];
+            if (card)
+                scroll =
+                    card.getBoundingClientRect().top -
+                    grid.getBoundingClientRect().top +
+                    grid.scrollTop;
+        }
         grid.scrollTop = scroll || 0;
         view.scroll = grid.scrollTop;
         selectedControls();
+        function resizePage(field, value) {
+            const top = grid.getBoundingClientRect().top;
+            const first = [...grid.children].findIndex(
+                (card) => card.getBoundingClientRect().bottom > top,
+            );
+            const anchor = start + Math.max(0, first);
+            view[field] = value;
+            const next = page(
+                ids.length,
+                sizes[view.size],
+                columnCount(),
+                start,
+                view.fixed,
+            );
+            draw(Math.floor(anchor / next.limit) * next.limit, 0, anchor);
+        }
         for (const nav of root.querySelectorAll("nav")) {
             const number = document.createElement("input");
             number.type = "number";
@@ -479,20 +629,37 @@ export function mount(root, { libraryId, preview, original, save, current }) {
                 size,
                 Object.keys(sizes).map((k) => [k, k]),
                 view.size,
-                (v) => {
-                    view.size = v;
-                    draw(start);
-                },
+                (v) => resizePage("size", v),
             );
+            const perPage = document.createElement("select");
+            perPage.setAttribute("aria-label", "Items per page");
+            options(
+                perPage,
+                [[0, "Auto"], ...pageSizes.map((n) => [n, n])],
+                view.fixed,
+                (value) => resizePage("fixed", Number(value)),
+            );
+            const label = document.createElement("label");
+            label.append("Per page ", perPage);
             nav.replaceChildren(
                 button("First", () => draw(0), !start),
-                button("Previous", () => draw(start - limit), !start),
+                button(
+                    "Previous",
+                    () =>
+                        draw(
+                            start === last
+                                ? Math.floor((start - 1) / limit) * limit
+                                : start - limit,
+                        ),
+                    !start,
+                ),
                 number,
                 "– " + Math.min(ids.length, start + limit),
                 range,
                 button("Next", () => draw(start + limit), start === last),
                 button("Last", () => draw(last), start === last),
                 size,
+                label,
             );
         }
         remember();
@@ -511,8 +678,52 @@ export function mount(root, { libraryId, preview, original, save, current }) {
     }
     historyButtons();
     async function replay(source, target) {
-        if (!pending && source.length)
-            await commit(source.at(-1), notice, target, source);
+        if (pending || !source.length) return;
+        const changes = source.at(-1);
+        if (changes[0].peers) await changeLinks(changes, target, source);
+        else await commit(changes, notice, target, source);
+    }
+    async function changeLinks(changes, target = undo, source) {
+        if (pending) return;
+        pending = true;
+        historyButtons();
+        const next = new Map(links);
+        const inverse = changes.map(({ id, peers }) => {
+            if (peers.size) next.set(id, peers);
+            else next.delete(id);
+            return { id, peers: links.get(id) ?? new Set() };
+        });
+        try {
+            if (
+                duplicateKey &&
+                !(await saveLinks(duplicateKey, version, next))
+            ) {
+                undo.length = redo.length = 0;
+                await loadLinks();
+                notice.textContent =
+                    "Duplicate links changed in another tab. Review and retry.";
+                return;
+            }
+            if (disposed) return;
+            links = next;
+            version++;
+            if (source) source.pop();
+            else redo.length = 0;
+            push(target, inverse);
+            if (duplicateKey) channel.postMessage(duplicateKey);
+            if (!source) deselect(changes);
+            linksChanged = true;
+            if (records.size) query();
+            notice.textContent = duplicateKey
+                ? "Duplicate links updated in this browser."
+                : "Duplicate links updated for this session only.";
+        } catch {
+            notice.textContent =
+                "Could not save duplicate links. Check browser storage and retry.";
+        } finally {
+            pending = false;
+            historyButtons();
+        }
     }
     async function commit(changes, output = notice, target = undo, source) {
         if (pending) return [];
@@ -571,14 +782,14 @@ export function mount(root, { libraryId, preview, original, save, current }) {
                     continue;
                 }
                 records.set(row.id, row);
-                selection.delete(row.id);
+                if ("cloudTrashed" in patch) selection.delete(row.id);
                 const before = {};
                 for (const field of Object.keys(patch))
                     before[field] =
                         item[field] ??
                         { rotation: 0, tags: [], cloudTrashed: false }[field] ??
                         "";
-                if("date" in before)before.dateOrigin=item.dateOrigin;
+                if ("date" in before) before.dateOrigin = item.dateOrigin;
                 inverse.push({ item: row, patch: before });
             }
             if (saved.length) {
@@ -587,7 +798,7 @@ export function mount(root, { libraryId, preview, original, save, current }) {
                     for (const row of saved) {
                         const prior = source
                             .flat()
-                            .findLast((change) => change.item.id === row.id);
+                            .findLast((change) => change.item?.id === row.id);
                         if (prior) prior.item = row;
                     }
                 } else redo.length = 0;
@@ -606,7 +817,7 @@ export function mount(root, { libraryId, preview, original, save, current }) {
                       failed.map((item) => item.name).join(", ")
                     : "");
             notice.textContent = output.textContent;
-            if (failed.length && changes.length > 1) editor?.panel.close();
+            if (failed.length && saved.length) editor?.panel.close();
             return saved;
         } catch (error) {
             output.textContent =
