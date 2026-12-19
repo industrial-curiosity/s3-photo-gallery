@@ -46,7 +46,11 @@ To specify the file directly, use this equivalent command.
 npm run deploy:api -- gallery.local.json
 ```
 
-The wrapper builds, runs a template diff and requests CDK approval for changes. Review the account, region, stack name, permissions and origins before approving. It accepts one API-only stack per file and sets `GALLERY_CONFIG` only for its child processes. The command shows your connection details after deployment. [Connect the library](#connect-and-test). Do not append `/v2`.
+The wrapper builds, runs a template diff and requests CDK approval for changes. Review the account, region, stack name, permissions and origins before approving. It accepts one API-only stack per file and sets `GALLERY_CONFIG` only for its child processes. After a successful CDK deploy, even with no stack changes, the wrapper checks the media bucket using the AWS CLI and the configured account as expected owner. The deployment profile needs `s3:GetBucketCORS` and, to apply a change, `s3:PutBucketCORS`. The gallery runtime keeps read-only media access.
+
+If prompted, review the bucket, account, origins and proposed rule. Enter `y` to put the stack-named rule first, replacing any previous rule with that ID. The rule applies to the whole bucket and takes priority over later matching rules. Other rules retain their relative order. S3 replaces the full CORS configuration, so avoid concurrent changes. The wrapper checks again before writing and verifies the result. Press Enter to leave the bucket unchanged and configure it manually. If the check fails, correct the problem and rerun `deploy:api`. The stack remains deployed. Removing the stack leaves the rule in place.
+
+The command shows your connection details after deployment. [Connect the library](#connect-and-test). Do not append `/v2`.
 
 For another library, use a distinct stack name and a private path such as `npm run discover:api-config -- ../second-library.json`. Pass that same path to `deploy:api`. Discovery refuses to overwrite files. Custom filenames may be tracked by Git. For manual setup or rotation, `npm run key` prints the verifier map and saves a new key separately.
 
@@ -105,7 +109,7 @@ This reads `gallery.local.json`, checks the account and retrieves the deployed e
 
 Open the trusted website shown. In **Connect a library**, choose **Add a library**, use the suggested **Display name** or your own, and paste **API endpoint** exactly as printed. On macOS, return to the terminal and answer `y` to copy the key, paste it into **Connector key**, then clear the clipboard. Otherwise copy the full contents of the indicated file into **Connector key**. Choose **Open library**. You should see the library timeline.
 
-Merge a rule like the following into the existing media bucket CORS configuration, retaining other consumers. Replace the example origin with SiteOrigin. The owner API handles preflight. A browser may send Range when seeking video.
+If you skipped the CORS update or used CDK directly, merge a rule like the following into the existing media bucket CORS configuration, retaining other consumers. Replace the example origin with SiteOrigin. The owner API handles preflight. A browser may send Range when seeking video.
 
 ```json
 {
@@ -120,7 +124,11 @@ Verify DNS, TLS, intended and denied origins and API authorization before connec
 
 ## On-device data and rotation
 
-Keys are session-only by default. Remembering a key encrypts it under a passphrase. Metadata and preview caches remain readable by other code on this origin. On shared devices turn off both persistence options. Offline library reopening requires a remembered encrypted key and cached metadata. Writes require connectivity. Use Lock before leaving the device. Forget removes the connector and local data across tabs. Complete pending batches before forgetting. A copied credential remains usable until revoked.
+The gallery saves each display name and API endpoint in local storage even when caching is off. It selects the last library you opened. With multiple libraries, use the header menu to switch. The hosted site's trust confirmation stays in local storage until you clear site data.
+
+By default, connector keys stay in session storage and survive reloads in this tab. **Lock** clears all session keys in the tab. To keep a key between sessions, select **Remember key** and enter a passphrase of at least 10 characters. The gallery saves the encrypted key and asks for the passphrase when you next need to unlock it. You can instead explicitly accept the risk of saving the key unencrypted. **Anyone using that browser profile can reopen a library with an unencrypted key, even after Lock.**
+
+Metadata and preview caches remain readable by other code on this origin. On shared devices leave **Remember key** and caching off. Offline reopening requires a remembered encrypted key and cached metadata. Writes require connectivity. Complete pending batches before using **Forget library** to remove the connection, saved key and cached data across tabs. A copied credential remains usable until revoked.
 
 ### Key rotation
 
@@ -132,4 +140,4 @@ For planned rotation, generate another key, add its verifier alongside the old o
 
 Owners pay for S3 storage, reads and transfer, DynamoDB reads, transaction and index writes, API requests, Lambda, logging and website delivery. Budget separately for full original verification and backups. The first snapshot reads every metadata row. Receipt and change history grow with writes. Confirm regional charges before load tests.
 
-Release assets are published before the shell entry and release manifest. Keep old assets available. Rebuild a known compatible revision and publish it under a fresh build stamp to roll back. The app checks its own origin at most once every twelve hours and prompts before updating. For catalog rollback freeze both writers, preserve a backup, reconcile intervening writes and restore only a verified compatible binding. Removing the gallery stack leaves imported data intact. Review retained site storage, DNS and CORS separately.
+Release assets are published before the shell entry and release manifest. Keep old assets available. Rebuild a known compatible revision and publish it under a fresh build stamp to roll back. Reload the gallery to fetch the current release. Open tabs check for updates in the background every six hours and offer **Refresh to update** once the complete release is ready. Finish edits before refreshing. For installations that still serve the previous cached page, open the gallery once with `/?refresh=1` on the same origin after deployment. This preserves saved connections and site trust. For catalog rollback freeze both writers, preserve a backup, reconcile intervening writes and restore only a verified compatible binding. Removing the gallery stack leaves imported data intact. Review retained site storage, DNS and CORS separately.

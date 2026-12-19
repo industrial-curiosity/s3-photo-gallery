@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { configureMediaCors } from "./media-cors.mjs";
 import { connection } from "./connection.mjs";
 import { createConnector } from "./connector.mjs";
 
@@ -10,7 +11,7 @@ process.chdir(fileURLToPath(new URL("../", import.meta.url)));
 const [mode, filename, ...extra] = process.argv.slice(2);
 const defaultFile = "gallery.local.json";
 let reader, lines;
-async function ask(message) {
+async function ask(message, fallback) {
     if (!reader) {
         reader = createInterface({
             input: process.stdin,
@@ -20,6 +21,7 @@ async function ask(message) {
     }
     process.stdout.write(message);
     const answer = await lines.next();
+    if (answer.done && fallback !== undefined) return fallback;
     if (answer.done) throw Error("Input ended before setup was complete.");
     return answer.value.trim();
 }
@@ -179,6 +181,15 @@ async function existing() {
             [cdk, "deploy", stack, "--require-approval", "any-change"],
             options,
         );
+        try {
+            await configureMediaCors(stack, config, ask);
+        } catch (error) {
+            throw Error(
+                "API stack deployed, but media bucket CORS failed. Fix the error and rerun deploy:api. " +
+                    error.message,
+                { cause: error },
+            );
+        }
         console.log("API deployment completed.");
     }
     try {
@@ -194,7 +205,7 @@ async function existing() {
 try {
     if (["-h", "--help"].includes(filename)) {
         console.log(
-            "Usage: npm run discover:api-config -- [FILE]\n       npm run deploy:api -- [FILE]\n       npm run connect:api -- [FILE] [KEY_FILE]\n\nCreate a new configuration, deploy it, or retrieve connection details without deploying. FILE defaults to gallery.local.json. KEY_FILE is the path of a moved private key.\n\nOptions:\n  -h, --help    Show this help.",
+            "Usage: npm run discover:api-config -- [FILE]\n       npm run deploy:api -- [FILE]\n       npm run connect:api -- [FILE] [KEY_FILE]\n\nCreate a new configuration, deploy it, or retrieve connection details without deploying. Deployment asks before changing media bucket CORS. FILE defaults to gallery.local.json. KEY_FILE is the path of a moved private key.\n\nOptions:\n  -h, --help    Show this help.",
         );
     } else if (extra.length > (mode === "connect" ? 1 : 0))
         throw Error("Supply only one configuration file path.");

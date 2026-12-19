@@ -34,6 +34,7 @@ function fixture(t) {
         "connection.mjs",
         "connector.mjs",
         "gallery-api.mjs",
+        "media-cors.mjs",
         "key.mjs",
     ])
         copyFileSync("tools/" + file, join(cwd, "tools", file));
@@ -48,6 +49,23 @@ function fixture(t) {
         join(cwd, "aws"),
         `#!/usr/bin/env node
 const args=process.argv.slice(2);
+if(args[0]==="s3api"){
+    const fs=require("node:fs");
+    const option=name=>args[args.indexOf(name)+1];
+    if(option("--expected-bucket-owner")!=="000000000000" || option("--bucket")!=="test-media" || option("--region")!=="eu-west-1") process.exit(3);
+    fs.appendFileSync("s3",args[1]+" ");
+    const fail=process.env.FAIL_STEP;
+    if(args[1]==="put-bucket-cors"){
+        if(fail==="put")process.exit(4);
+        if(fail!=="verify")fs.writeFileSync("cors",option("--cors-configuration"));
+    }else if(args[1]==="get-bucket-cors"){
+        if(fail==="get"){console.error("(AccessDenied)");process.exit(1)}
+        if(fail==="race" && fs.readFileSync("s3","utf8").includes("get-bucket-cors get-bucket-cors"))console.log(JSON.stringify({CORSRules:[{ID:"changed"}]}));
+        else if(fs.existsSync("cors"))console.log(fs.readFileSync("cors","utf8"));
+        else {console.error("(NoSuchCORSConfiguration)");process.exit(1)}
+    }else process.exit(2);
+    process.exit(0);
+}
 if(args.slice(0,6).join(" ")!=="cloudformation describe-stacks --stack-name S3PhotoGalleryStack-home --region eu-west-1")process.exit(2);
 console.log(JSON.stringify({id:"arn:aws:cloudformation:eu-west-1:"+(process.env.FAIL_STEP==="account"?"111111111111":"000000000000")+":stack/S3PhotoGalleryStack-home/id",outputs:process.env.FAIL_STEP==="output"?[]:[{OutputKey:"Endpoint",OutputValue:"https://api.example.org"}]}));
 `,
@@ -96,6 +114,7 @@ test("photo-copy export to private connector and isolated API deployment", (t) =
     assert.equal(readdirSync(cwd).filter((f) => f.endsWith(".key")).length, 1);
     const result = run("deploy:api", [file]);
     assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Media bucket unchanged/);
     const keyFile = "connector-" + id + ".key";
     for (const response of [result, run("connect:api")]) {
         assert.equal(response.status, 0, response.stderr);
@@ -119,6 +138,7 @@ test("photo-copy export to private connector and isolated API deployment", (t) =
     assert.notEqual(missing.status, 0);
     assert.match(missing.stderr, /No matching private key/);
     assert.equal(run("connect:api", [file, "moved.key"]).status, 0);
+    assert.equal(read("s3"), "get-bucket-cors ");
     const path = join(cwd, file),
         stack = "S3PhotoGalleryStack-home";
     assert.deepEqual(
@@ -158,4 +178,141 @@ test("missing input, unsafe targets and a failed diff stop before deployment", (
             .map((s) => JSON.parse(s)[1]),
         ["build", "diff"],
     );
+});
+
+function deployment(t) {
+    const { cwd, run, read } = fixture(t);
+    const file = "gallery.local.json";
+    const setup = run(
+        "discover:api-config",
+        [],
+        "home\neu-west-1\n" + JSON.stringify({ api }) + "\n",
+    );
+    assert.equal(setup.status, 0, setup.stderr);
+    return {
+        cwd,
+        read,
+        deploy: (answer = "y", fail = "") =>
+            run("deploy:api", [file], answer + "\n", fail),
+    };
+}
+
+test("deploy creates scoped CORS on approval and rechecks without rewriting", (t) => {
+    const { deploy, read } = deployment(t);
+    const result = deploy();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(read("cors")), {
+        CORSRules: [
+            {
+                ID: "S3PhotoGalleryStack-home",
+                AllowedOrigins: api.origins,
+                AllowedMethods: ["GET", "HEAD"],
+                AllowedHeaders: ["Range"],
+                ExposeHeaders: [
+                    "Accept-Ranges",
+                    "Content-Length",
+                    "Content-Range",
+                    "ETag",
+                ],
+            },
+        ],
+    });
+    const again = deploy();
+    assert.equal(again.status, 0, again.stderr);
+    assert.doesNotMatch(again.stdout, /Apply this/);
+    assert.equal(
+        read("s3"),
+        "get-bucket-cors get-bucket-cors put-bucket-cors get-bucket-cors get-bucket-cors ",
+    );
+});
+
+test("deploy preserves shared rules and asks before replacing its own origins", (t) => {
+    const { cwd, deploy, read } = deployment(t);
+    const shared = {
+        AllowedOrigins: ["*"],
+        AllowedMethods: ["GET"],
+        MaxAgeSeconds: 60,
+    };
+    const old = {
+        ID: "S3PhotoGalleryStack-home",
+        AllowedOrigins: ["https://old.example.org"],
+        AllowedMethods: ["HEAD"],
+    };
+    const other = {
+        ID: "other",
+        AllowedOrigins: ["https://other.example.org"],
+        AllowedMethods: ["PUT"],
+    };
+    const rules = [shared, old, other];
+    writeFileSync(join(cwd, "cors"), JSON.stringify({ CORSRules: rules }));
+    for (const answer of ["n", "", "yesplease"]) {
+        const skipped = deploy(answer);
+        assert.equal(skipped.status, 0, skipped.stderr);
+        assert.match(skipped.stdout, /Apply this S3 CORS change/);
+        assert.match(skipped.stdout, /https:\/\/example.org/);
+        assert.doesNotMatch(read("s3"), /put/);
+    }
+    assert.deepEqual(JSON.parse(read("cors")).CORSRules, rules);
+    const result = deploy("YES");
+    assert.equal(result.status, 0, result.stderr);
+    const updated = JSON.parse(read("cors")).CORSRules;
+    assert.deepEqual(updated.slice(1), [shared, other]);
+    assert.deepEqual(updated[0].AllowedOrigins, api.origins);
+    delete updated[0].ID;
+    writeFileSync(join(cwd, "cors"), JSON.stringify({ CORSRules: updated }));
+    const manual = deploy();
+    assert.equal(manual.status, 0, manual.stderr);
+    assert.doesNotMatch(manual.stdout, /Apply this/);
+});
+
+for (const failure of ["deploy", "get", "race", "put", "verify"])
+    test("deploy stops on " + failure + " failure", (t) => {
+        const { cwd, deploy, read } = deployment(t);
+        const result = deploy("y", failure);
+        assert.notEqual(result.status, 0);
+        assert.doesNotMatch(
+            result.stdout,
+            /API deployment completed|API endpoint/,
+        );
+        if (failure === "deploy") assert.ok(!readdirSync(cwd).includes("s3"));
+        else {
+            assert.match(result.stderr, /media bucket CORS failed/);
+            if (["get", "race"].includes(failure))
+                assert.doesNotMatch(read("s3"), /put/);
+            if (failure === "race")
+                assert.match(result.stderr, /changed during approval/);
+            if (failure === "verify") assert.match(result.stderr, /readback/);
+        }
+    });
+
+test("manual GET and HEAD rules work alongside unrelated wildcard origins", (t) => {
+    const { cwd, read, deploy } = deployment(t);
+    const first = {
+        AllowedOrigins: ["https://*.other.org"],
+        AllowedMethods: ["GET"],
+    };
+    const rules = [
+        first,
+        ...["GET", "HEAD"].map((method) => ({
+            AllowedOrigins: api.origins,
+            AllowedMethods: [method],
+            AllowedHeaders: [method === "GET" ? "range" : "*"],
+            ExposeHeaders: [
+                "accept-ranges",
+                "content-range",
+                "content-length",
+                "etag",
+            ],
+        })),
+    ];
+    const save = () =>
+        writeFileSync(join(cwd, "cors"), JSON.stringify({ CORSRules: rules }));
+    save();
+    const manual = deploy();
+    assert.equal(manual.status, 0, manual.stderr);
+    assert.doesNotMatch(manual.stdout, /Apply this/);
+    first.AllowedOrigins = ["https://*.org"];
+    save();
+    assert.match(deploy("n").stdout, /Apply this/);
+    assert.equal(read("s3"), "get-bucket-cors get-bucket-cors ");
 });

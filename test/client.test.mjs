@@ -21,14 +21,24 @@ test("key digest verifies only a paired connector until revocation", async () =>
     process.env.VERIFIERS = "{}";
     assert(!(await check(key)));
 });
-test("check eligibility includes exactly twelve hours", () => {
-    assert(!due(10, 43200009));
-    assert(due(10, 43200010));
+test("check eligibility includes exactly six hours and clock rollback", () => {
+    assert(due(10, 9));
+    assert(!due(10, 21600009));
+    assert(due(10, 21600010));
 });
 test("remembered keys require the correct passphrase", async () => {
     const encrypted = await secret("test key", "test password");
     assert.equal(await secret(encrypted, "test password", true), "test key");
     await assert.rejects(() => secret(encrypted, "other password", true));
+});
+test("previous gallery releases' saved keys still unlock at their pinned endpoint", async () => {
+    const legacy = {
+        salt: [187,223,41,34,37,58,116,233,97,65,240,47,170,174,213,99],
+        iv: [123,163,163,225,54,223,95,81,28,19,74,173],
+        data: [99,208,36,32,162,18,168,10,70,22,28,148,62,89,82,172,145,249,106,241,181,180,201,97,35,121],
+    };
+    assert.equal(await secret(legacy, "legacy password", true, "https://a.invalid"), "legacy key");
+    await assert.rejects(() => secret(legacy, "legacy password", true, "https://b.invalid"));
 });
 test("client rejects changed library identity", async (t) => {
     t.mock.method(globalThis, "fetch", async () =>

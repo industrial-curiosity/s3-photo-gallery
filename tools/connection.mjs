@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-function endpointFor(stack, config) {
+export function deploymentAccount(config) {
     if (existsSync(".env")) process.loadEnvFile(".env");
     const account = config.account.replace(
         /{{([^}]+)}}/g,
@@ -13,6 +13,11 @@ function endpointFor(stack, config) {
         throw Error(
             "Set AWS_ACCOUNT_NO in .env to the 12-digit deployment account.",
         );
+    return account;
+}
+
+function endpointFor(stack, config) {
+    const account = deploymentAccount(config);
     let result;
     try {
         result = execFileSync(

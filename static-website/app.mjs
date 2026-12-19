@@ -14,61 +14,157 @@ addEventListener("beforeunload", (event) => {
         event.returnValue = true;
     }
 });
-function choices() {
+const sessionName = (id) => "gallery.key." + id;
+function storedKey(config) {
+    if (!config) return;
+    const session = JSON.parse(sessionStorage.getItem(sessionName(config.id)));
+    return (
+        (session?.endpoint === config.endpoint && session.key) ||
+        config.plaintext
+    );
+}
+function libraryOptions(list) {
+    return list.map((c) => new Option(c.label, c.id));
+}
+function switcher() {
+    const list = connectors();
+    el("libraries").replaceChildren(...libraryOptions(list));
+    el("libraries").value = active;
+    el("libraries").hidden = !active || list.length < 2;
+    const current = list.find((c) => c.id === active);
+    el("switch").textContent =
+        current && list.length === 1 ? current.label + " · Lock" : "Lock";
+}
+function choices(id) {
+    // Successful opens move their connector to the end, including older saves.
+    const list = connectors();
     el("saved").replaceChildren(
         new Option("Add a library", ""),
-        ...connectors().map((c) => new Option(c.label, c.id)),
+        ...libraryOptions(list),
     );
+    el("saved").value = id ?? list.at(-1)?.id ?? "";
     select();
 }
+let protection;
 function select() {
     const config = selected();
+    protection = undefined;
+    el("protection").close();
+    el("protect").reset();
+    el("instructions").hidden = Boolean(config);
     for (const field of ["label", "endpoint"]) {
         el(field).value = config?.[field] ?? "";
         el(field).readOnly = Boolean(config);
     }
     el("cache").checked = config?.persist ?? true;
     el("cache").disabled = Boolean(config);
-    el("remember").checked = Boolean(config?.encrypted);
-    el("remember").disabled = Boolean(config?.encrypted);
+    const remembered = Boolean(config?.encrypted || config?.plaintext);
+    el("remember").checked = el("remember").disabled = remembered;
     el("key").value = el("pass").value = "";
     el("forget").hidden = !config;
-    passwords();
+    const available = storedKey(config);
+    el("credential").hidden = Boolean(available || config?.encrypted);
+    el("key").required = !el("credential").hidden;
+    el("password").hidden = !config?.encrypted || Boolean(available);
+    el("pass").required = !el("password").hidden;
+    keyStatus();
 }
-function passwords() {
-    const saved = selected()?.encrypted;
-    el("credential").hidden = Boolean(saved);
-    el("key").required = !saved;
-    el("password").hidden = !el("remember").checked;
-    el("pass").required = el("remember").checked;
+function keyStatus() {
+    const config = selected();
+    el("key-status").textContent = choiceStatus(config);
 }
-function lock() {
+function choiceStatus(config) {
+    if (protection?.plaintext)
+        return "This key will be saved unencrypted on this device.";
+    if (protection?.pass)
+        return "This key will be saved with passphrase encryption.";
+    return config?.plaintext
+        ? "Key stored unencrypted on this device."
+        : storedKey(config)
+          ? "Key available in this tab."
+          : "";
+}
+el("remember").onchange = () => {
+    protection = undefined;
+    if (!el("remember").checked) return keyStatus();
+    el("new-pass").disabled = false;
+    el("protection").showModal();
+};
+el("plaintext").onchange = () => {
+    el("new-pass").value = "";
+    el("new-pass").disabled = el("plaintext").checked;
+};
+el("cancel-key").onclick = () => el("protection").close();
+el("protection").onclose = () => {
+    el("protect").reset();
+    if (!protection && !el("remember").disabled) el("remember").checked = false;
+};
+el("protect").onsubmit = (event) => {
+    event.preventDefault();
+    protection = el("plaintext").checked
+        ? { plaintext: true }
+        : { pass: el("new-pass").value };
+    keyStatus();
+    el("protection").close();
+};
+function leave(id) {
     controller?.abort();
     manager?.destroy();
     manager = null;
     active = null;
     refresh = null;
     el("switch").hidden = el("gallery").hidden = true;
+    el("connect").inert = false;
+    el("open").disabled = false;
     el("setup").hidden = false;
-    choices();
+    switcher();
+    choices(id);
     notice("");
+}
+function lock() {
+    for (const c of connectors()) sessionStorage.removeItem(sessionName(c.id));
+    leave(active);
+}
+function canLeave() {
+    return (
+        !manager?.busy() ||
+        confirm("Leave this library and discard unsaved edits?")
+    );
+}
+el("libraries").onchange = () => {
+    const id = el("libraries").value;
+    if (!canLeave()) {
+        el("libraries").value = active;
+        return;
+    }
+    leave(id);
+    if (storedKey(selected())) el("connect").requestSubmit();
+    else el(el("pass").required ? "pass" : "key").focus();
+};
+addEventListener("storage", (event) => {
+    if (event.key === "libraries" && active) switcher();
+    if (
+        event.key === "gallery.trusted" &&
+        event.newValue === "yes" &&
+        !el("trust").hidden
+    )
+        ready();
+});
+function clearSession(id) {
+    sessionStorage.removeItem(sessionName(id));
+    sessionStorage.removeItem("gallery.view." + id);
 }
 channel.onmessage = ({ data }) => {
     if (data.forgot) {
-        sessionStorage.removeItem("gallery.view." + data.forgot);
-        if (data.forgot === active) lock();
+        clearSession(data.forgot);
+        if (data.forgot === active) leave();
         else if (!manager) choices();
     } else if (data.changed === active) refresh?.();
 };
 el("switch").onclick = () => {
-    if (
-        !manager?.busy() ||
-        confirm("Leave this library and discard unsaved edits?")
-    )
-        lock();
+    if (canLeave()) lock();
 };
 el("saved").onchange = select;
-el("remember").onchange = passwords;
 el("forget").onclick = async () => {
     const { id } = selected();
     if (
@@ -77,11 +173,12 @@ el("forget").onclick = async () => {
         )
     )
         return;
+    notice("Removing library…");
     localStorage.setItem(
         "libraries",
         JSON.stringify(connectors().filter((c) => c.id !== id)),
     );
-    sessionStorage.removeItem("gallery.view." + id);
+    clearSession(id);
     channel.postMessage({ forgot: id });
     await clearLibrary(id);
     choices();
@@ -106,15 +203,21 @@ el("connect").onsubmit = async (event) => {
     const endpoint = url.href.replace(/\/+$/, "");
     if (pin && pin.endpoint !== endpoint)
         return notice("Add a separate connection for another endpoint.");
+    const choice = protection;
+    const persist = el("cache").checked;
+    el("connect").inert = true;
     el("open").disabled = true;
     notice("Opening library…");
     const attempt = new AbortController();
     controller = attempt;
     try {
         const pass = el("pass").value;
-        const key = pin?.encrypted
-            ? await secret(pin.encrypted, pass, true, endpoint)
-            : el("key").value.trim();
+        const key =
+            storedKey(pin) ||
+            (pin?.encrypted
+                ? await secret(pin.encrypted, pass, true, endpoint)
+                : el("key").value.trim());
+        if (!key) return notice("Enter a connector key.");
         const request = client(endpoint, key, attempt.signal, pin);
         const info =
             !navigator.onLine && pin?.persist && pin.encrypted
@@ -126,24 +229,35 @@ el("connect").onsubmit = async (event) => {
             generation: info.generation,
             endpoint,
             label: name,
-            persist: el("cache").checked,
+            persist,
         };
-        if (el("remember").checked)
-            config.encrypted =
-                pin?.encrypted ?? (await secret(key, pass, false, endpoint));
-        if (config.persist || config.encrypted)
-            localStorage.setItem(
-                "libraries",
-                JSON.stringify([
-                    ...connectors().filter((c) => c.id !== config.id),
-                    config,
-                ]),
-            );
+        if (pin?.encrypted) config.encrypted = pin.encrypted;
+        else if (pin?.plaintext || choice?.plaintext) config.plaintext = key;
+        else if (choice?.pass)
+            config.encrypted = await secret(key, choice.pass, false, endpoint);
+        if (
+            attempt.signal.aborted ||
+            (pin && !connectors().some((c) => c.id === pin.id))
+        )
+            return;
+        localStorage.setItem(
+            "libraries",
+            JSON.stringify([
+                ...connectors().filter((c) => c.id !== config.id),
+                config,
+            ]),
+        );
+        sessionStorage.setItem(
+            sessionName(config.id),
+            JSON.stringify({ endpoint, key }),
+        );
+        protection = undefined;
         active = config.id;
         el("key").value = el("pass").value = "";
         el("setup").hidden = true;
         el("gallery").hidden = el("switch").hidden = false;
-        el("switch").textContent = name + " · Lock";
+        switcher();
+
         const data = library(
             config,
             client(endpoint, key, attempt.signal, config),
@@ -191,13 +305,21 @@ el("connect").onsubmit = async (event) => {
         };
         await refresh();
     } catch (error) {
+        if (attempt.signal.aborted) return;
+        if (pin && [401, 403].includes(error.status)) {
+            sessionStorage.removeItem(sessionName(pin.id));
+            select();
+        }
         notice(
             error.name === "OperationError"
                 ? "Check the passphrase."
                 : error.message,
         );
     } finally {
-        el("open").disabled = false;
+        if (controller === attempt) {
+            el("connect").inert = false;
+            el("open").disabled = false;
+        }
     }
 };
 function ready() {
@@ -205,9 +327,15 @@ function ready() {
     el("connect").hidden = false;
     choices();
 }
-if (location.hostname === "photos.industrialcuriosity.com") {
+if (
+    location.hostname === "photos.industrialcuriosity.com" &&
+    !localStorage.getItem("gallery.trusted")
+) {
     el("trust").hidden = false;
-    el("accept").onclick = ready;
+    el("accept").onclick = () => {
+        localStorage.setItem("gallery.trusted", "yes");
+        ready();
+    };
 } else ready();
 addEventListener("online", () => refresh?.());
 addEventListener("focus", () => refresh?.());

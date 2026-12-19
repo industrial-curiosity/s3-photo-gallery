@@ -1,6 +1,6 @@
 {
-    "name": "Photo Gallery",
-    "short_name": "Gallery",
+    "name": "S3 Photo Gallery",
+    "short_name": "S3 Gallery",
     "start_url": "/",
     "scope": "/",
     "display": "standalone",

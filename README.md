@@ -28,7 +28,7 @@ npm run discover:api-config
 npm run deploy:api -- gallery.local.json
 ```
 
-The first command prompts for a stack name, the region shown in photo-copy and the copied JSON. It creates `gallery.local.json` and a private `connector-*.key`. The second deploys only your API and shows the connection details. Already deployed? Run `npm run connect:api` from the repository root to see your endpoint and matching key file again. On macOS, paste the endpoint first, then answer `y` to copy the key. Follow the [connection guide](docs/operations.md#connect-and-test) to configure bucket CORS and enter the stack's `Endpoint` and the key file contents in the gallery.
+The first command prompts for a stack name, the region shown in photo-copy and the copied JSON. It creates `gallery.local.json` and a private `connector-*.key`. The second deploys your API and checks media bucket CORS. Review the proposed rule and enter `y` to apply it if prompted. The default leaves the bucket unchanged. Already deployed? Run `npm run connect:api` from the repository root to see your endpoint and matching key file again. On macOS, paste the endpoint first, then answer `y` to copy the key. Follow the [connection guide](docs/operations.md#connect-and-test) to enter the stack's `Endpoint` and the key file contents in the gallery.
 
 ## Publish photos.industrialcuriosity.com
 

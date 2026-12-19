@@ -8,7 +8,7 @@
             http-equiv="Content-Security-Policy"
             content="default-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
         />
-        <title>Photo Gallery</title>
+        <title>S3 Photo Gallery</title>
         <link rel="manifest" href="__ROOT__app.webmanifest" />
         <link rel="icon" href="__ROOT__icon.svg" />
         <link rel="stylesheet" href="__ROOT__shell.css" />
@@ -17,11 +17,15 @@
     </head>
     <body>
         <header id="mast">
-            <img src="__ROOT__icon.svg" width="36" alt="" /><strong
-                >Photo Gallery</strong
-            ><small>__VERSION__</small>
+            <img src="__ROOT__icon.svg" width="36" alt="" />
+            <div class="brand">
+                <strong>S3 Photo Gallery</strong>
+                <span>industrial curiosity</span>
+            </div>
+            <small>__VERSION__</small>
             <button id="upgrade" hidden>Refresh to update</button
-            ><button id="switch" hidden>Libraries</button>
+            ><select id="libraries" aria-label="Switch library" hidden></select>
+            <button id="switch" hidden>Libraries</button>
         </header>
         <div id="status" role="status"></div>
         <main id="setup">
@@ -91,7 +95,7 @@
                 </div>
                 <form id="connect" hidden>
                     <h2>Connect a library</h2>
-                    <p>Run <code>npm run connect:api</code> in your gallery
+                    <p id="instructions">Run <code>npm run connect:api</code> in your gallery
                         checkout to get the API endpoint and find the matching
                         connector key. Paste the endpoint first, then the key file
                         contents. Choose any display name.</p>
@@ -123,8 +127,7 @@
                         metadata and previews on this device</label
                     >
                     <label class="tick"
-                        ><input type="checkbox" id="remember" /> Remember key
-                        with a passphrase</label
+                        ><input type="checkbox" id="remember" /> Remember key</label
                     >
                     <label id="password" hidden
                         >Passphrase<input
@@ -133,6 +136,7 @@
                             minlength="10"
                             autocomplete="off"
                     /></label>
+                    <p id="key-status"></p>
                     <p id="hint">
                         Use a private device. Cached library data is stored
                         locally without encryption.
@@ -142,6 +146,21 @@
                         Forget library
                     </button>
                 </form>
+                <dialog id="protection" aria-labelledby="protection-title">
+                    <form id="protect">
+                        <h2 id="protection-title">Remember key</h2>
+                        <p>Choose a passphrase of at least 10 characters to encrypt this key on this device.</p>
+                        <label>Passphrase
+                            <input id="new-pass" type="password" required minlength="10" autocomplete="new-password" autofocus />
+                        </label>
+                        <label class="tick">
+                            <input id="plaintext" type="checkbox" />
+                            I accept the risk of storing my connector key unencrypted. Anyone with access to this browser profile can read and use it.
+                        </label>
+                        <button type="submit" id="confirm-key">Continue</button>
+                        <button type="button" id="cancel-key">Cancel</button>
+                    </form>
+                </dialog>
             </section>
         </main>
         <main id="gallery" hidden></main>

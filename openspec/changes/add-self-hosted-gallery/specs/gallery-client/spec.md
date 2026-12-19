@@ -13,12 +13,17 @@ The gallery SHALL precache a complete versioned PWA with manifest, icons and vis
 
 ### Requirement: Release frequency
 
-The gallery SHALL limit live application update checks to one attempt per installation per twelve hours including failures and initial registration.
+The gallery SHALL request the current entry on online navigation, register the stable worker on launch and limit background checks across tabs to one attempt every six hours.
 
-#### Scenario: Two online tabs resume exactly twelve hours after the last attempted check
+#### Scenario: Reload after a deployment
 
-- **WHEN** two online tabs resume exactly twelve hours after the last attempted check
-- **THEN** only one sends a release request and neither repeats it before another twelve hours elapse
+- **WHEN** a user reloads during the background interval
+- **THEN** the new page and its matching assets load together and saved connections and site trust remain available
+
+#### Scenario: Two online tabs resume together
+
+- **WHEN** six hours have elapsed since the last check
+- **THEN** only one tab initiates the background update check
 
 ### Requirement: Activation
 

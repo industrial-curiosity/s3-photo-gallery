@@ -1,62 +1,95 @@
-import { reserve } from "./storage.mjs";
+import { put, reserve } from "./storage.mjs";
+
 const current = import.meta.url.split("/").at(-2);
+
+function workerVersion(worker) {
+    return new Promise((resolve) => {
+        const channel = new MessageChannel();
+        function finish(tag) {
+            clearTimeout(timer);
+            channel.port1.close();
+            resolve(tag);
+        }
+        const timer = setTimeout(() => finish(), 1000);
+        channel.port1.onmessage = ({ data }) => finish(data?.version);
+        try {
+            worker.postMessage({ type: "GET_BUILD_VERSION" }, [channel.port2]);
+        } catch {
+            finish();
+        }
+    });
+}
+
 export async function updates(button, busy, notice) {
     if (!navigator.serviceWorker) return;
-    let requested = false;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (requested) location.reload();
-    });
-    function offer(worker) {
-        if (!worker) return;
-        const activate = () => worker.postMessage({ type: "SKIP_WAITING" });
-        if (worker.scriptURL.endsWith("/sw-" + current + ".js")) {
-            activate();
+    let registration,
+        checking = false;
+    const watched = new WeakSet();
+
+    async function offer(worker) {
+        if (!worker || !registration.active) return;
+        const version = await workerVersion(worker);
+        if (registration.waiting !== worker) return;
+        // A network reload can already be running the newly installed build.
+        if (version === current) {
+            worker.postMessage({ type: "SKIP_WAITING" });
             return;
         }
         button.hidden = false;
-        button.onclick = async () => {
-            if (busy())
-                return notice("Finish editing or saving before updating.");
-            const tabs = await navigator.serviceWorker.getRegistration();
-            if (!tabs?.waiting) return location.reload();
-            requested = true;
-            activate();
-        };
     }
+    function watchInstalling() {
+        const worker = registration.installing;
+        if (!worker || watched.has(worker)) return;
+        watched.add(worker);
+        worker.addEventListener("statechange", () => {
+            if (worker.state === "installed") offer(worker);
+            if (worker.state === "redundant" && !registration.waiting)
+                button.hidden = true;
+        });
+    }
+    function watch(reg) {
+        if (registration !== reg) {
+            registration = reg;
+            reg.addEventListener("updatefound", watchInstalling);
+        }
+        watchInstalling();
+        offer(reg.waiting);
+    }
+    let requested = false;
+    navigator.serviceWorker.addEventListener("controllerchange", async () => {
+        if (requested) return location.reload();
+        const controller = navigator.serviceWorker.controller;
+        if (controller)
+            button.hidden = (await workerVersion(controller)) === current;
+    });
+    button.onclick = () => {
+        if (busy()) return notice("Finish editing or saving before updating.");
+        if (!registration?.waiting) return location.reload();
+        requested = true;
+        registration.waiting.postMessage({ type: "SKIP_WAITING" });
+    };
+
     async function check() {
-        if (!navigator.onLine || document.hidden) return;
+        if (checking || !navigator.onLine || document.hidden) return;
+        checking = true;
         try {
-            let reg = await navigator.serviceWorker.getRegistration("/");
-            if (reg) offer(reg.waiting);
-            if (!(await reserve(Date.now()))) return;
-            let tag = current;
-            if (reg) {
-                const response = await fetch("/release.json", {
-                    cache: "no-store",
-                    redirect: "error",
-                });
-                if (!response.ok) throw Error();
-                tag = (await response.json()).tag;
-                if (!/^\d{6}\.\d{4}-[a-f0-9]{12}$/.test(tag)) throw Error();
-                if (
-                    reg.active?.scriptURL.endsWith("/sw-" + tag + ".js") ||
-                    reg.waiting
-                )
-                    return;
+            if (!registration) {
+                watch(
+                    await navigator.serviceWorker.register("/sw.js", {
+                        scope: "/",
+                        updateViaCache: "none",
+                    }),
+                );
+                await put("lastAttempt", Date.now());
+            } else if (await reserve(Date.now())) {
+                await registration.update();
             }
-            reg = await navigator.serviceWorker.register("/sw-" + tag + ".js", {
-                scope: "/",
-                updateViaCache: "none",
-            });
-            const incoming = reg.installing;
-            incoming?.addEventListener("statechange", () => {
-                if (incoming.state === "installed") offer(reg.waiting);
-            });
-            offer(reg.waiting);
         } catch {
             notice(
                 "Unable to check for updates. Your current version is still available.",
             );
+        } finally {
+            checking = false;
         }
     }
     await check();

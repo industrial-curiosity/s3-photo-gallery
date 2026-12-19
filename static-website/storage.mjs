@@ -1,3 +1,4 @@
+import aes from "simple-free-encryption-tool/src/sealed-message.js";
 let db;
 function open() {
     return (db ??= new Promise((resolve, reject) => {
@@ -26,8 +27,9 @@ export async function clearLibrary(id) {
     for (const table of ["media", "local", "previews"])
         await transaction(table, (s) => s.delete(range(id + ":")));
 }
-const interval = 12 * 60 * 60 * 1000;
-export const due = (last, now) => last === undefined || now - last >= interval;
+const interval = 6 * 60 * 60 * 1000;
+export const due = (last, now) =>
+    last === undefined || last > now || now - last >= interval;
 export async function reserve(now) {
     let ok = false;
     await transaction("local", (s) => {
@@ -46,9 +48,6 @@ export async function secret(value, password, unlock = false, endpoint = "") {
     const salt = unlock
         ? new Uint8Array(value.salt)
         : crypto.getRandomValues(new Uint8Array(16));
-    const iv = unlock
-        ? new Uint8Array(value.iv)
-        : crypto.getRandomValues(new Uint8Array(12));
     const base = await crypto.subtle.importKey(
         "raw",
         enc.encode(password),
@@ -63,18 +62,23 @@ export async function secret(value, password, unlock = false, endpoint = "") {
         false,
         ["encrypt", "decrypt"],
     );
-    const opts = { name: "AES-GCM", iv, additionalData: enc.encode(endpoint) };
-    if (unlock)
-        return new TextDecoder().decode(
-            await crypto.subtle.decrypt(opts, key, new Uint8Array(value.data)),
-        );
-    return {
-        salt: [...salt],
-        iv: [...iv],
-        data: [
-            ...new Uint8Array(
-                await crypto.subtle.encrypt(opts, key, enc.encode(value)),
-            ),
-        ],
+    if (!unlock) {
+        const sealed = await aes.seal(key, JSON.stringify({ endpoint, value }));
+        return { salt: [...salt], sealed };
+    }
+    if (value.sealed) {
+        const payload = JSON.parse(await aes.open(key, value.sealed));
+        if (payload.endpoint !== endpoint)
+            throw Error("Saved endpoint changed.");
+        return payload.value;
+    }
+    // Existing gallery releases authenticated the endpoint as additional data.
+    const opts = {
+        name: "AES-GCM",
+        iv: new Uint8Array(value.iv),
+        additionalData: enc.encode(endpoint),
     };
+    return new TextDecoder().decode(
+        await crypto.subtle.decrypt(opts, key, new Uint8Array(value.data)),
+    );
 }

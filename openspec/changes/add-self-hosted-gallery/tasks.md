@@ -26,7 +26,7 @@
 
 - [x] 4.1 Build local connector management, public trust prompt, encrypted persistence, lock, switch and cross-tab forget.
 - [x] 4.2 Generate the UTC-stamped manifest and complete immutable shell. Implement safe activation and cache rollback.
-- [x] 4.3 Test release throttling across tabs, failed checks, offline resume and the exact twelve-hour boundary with a controlled clock.
+- [x] 4.3 Test online reloads, interrupted installation, offline resume and background checks across tabs at the six-hour boundary.
 - [x] 4.4 Build staged IndexedDB synchronization and worker search with gap recovery, quota handling and incomplete-result indicators.
 - [x] 4.5 Implement preview caching, bounded prefetch, eviction, playback renewal and no-persistence mode.
 
