@@ -1,5 +1,12 @@
 # Changelog
 
+## [Fullscreen controls and gallery branding] - 2026-12-20
+
+### Changed
+
+- Fullscreen keeps the three-dot menu, Exit fullscreen and Close together at the top right, even in narrow windows.
+- The welcome screen, header, browser tab and installed gallery share a two-tone film negative icon. The welcome screen adds a “powered by” credit. The Industrial Curiosity icon and name link to [Industrial Curiosity](https://industrialcuriosity.com/).
+
 ## [Gallery navigation, originals and automatic updates] - 2026-12-20
 
 ### Added

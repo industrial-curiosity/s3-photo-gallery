@@ -19,7 +19,7 @@ function validTag(value) {
 
 function owner(key) {
     const tag =
-        /^v\/([^/]+)\/[a-zA-Z0-9_.-]+\.(?:html|css|svg|mjs|js|webmanifest)$/.exec(
+        /^v\/([^/]+)\/(?:industrial-curiosity\.png|[a-zA-Z0-9_.-]+\.(?:html|css|svg|mjs|js|webmanifest))$/.exec(
             key,
         )?.[1] ?? /^sw-([^/]+)\.js$/.exec(key)?.[1];
     return tagPattern.test(tag) ? tag : undefined;

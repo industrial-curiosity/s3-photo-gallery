@@ -20,7 +20,10 @@
             <img src="__ROOT__icon.svg" width="36" alt="" />
             <div class="brand">
                 <strong>S3 Photo Gallery</strong>
-                <span>industrial curiosity</span>
+                <a class="publisher" title="Visit Industrial Curiosity" href="https://industrialcuriosity.com/" target="_blank" rel="noopener noreferrer">
+                    <img src="__ROOT__industrial-curiosity.png" alt="" />
+                    <span>industrial curiosity</span>
+                </a>
             </div>
             <small>__VERSION__</small>
             <div id="usage" hidden><button aria-expanded="false" aria-describedby="usage-detail"></button><span id="usage-detail" role="tooltip" hidden></span></div>
@@ -31,56 +34,19 @@
         <div id="status" role="status"></div>
         <main id="setup">
             <section id="welcome">
-                <svg viewBox="0 0 400 300" aria-hidden="true">
-                    <defs>
-                        <clipPath id="frame">
-                            <rect
-                                x="65"
-                                y="20"
-                                width="270"
-                                height="260"
-                                rx="8"
-                            />
-                        </clipPath>
-                    </defs>
-                    <rect
-                        x="65"
-                        y="20"
-                        width="270"
-                        height="260"
-                        rx="8"
-                        fill="#dae7dc"
-                        transform="rotate(-12 200 150)"
-                    />
-                    <rect
-                        x="65"
-                        y="20"
-                        width="270"
-                        height="260"
-                        rx="8"
-                        fill="#e2b78c"
-                        transform="rotate(9 200 150)"
-                    />
-                    <g clip-path="url(#frame)">
-                        <rect width="400" height="300" fill="#f5ddba" />
-                        <circle cx="245" cy="99" r="43" fill="#e58050" />
-                        <path
-                            d="M0 195 150 81 260 201 351 110 400 270H0"
-                            fill="#98b4a5"
-                        />
-                        <path
-                            d="M0 240 Q170 240 250 154 T400 150 V300H0"
-                            fill="#367976"
-                        />
-                        <path d="M0 142 Q190 174 300 300H0" fill="#124644" />
-                        <path d="M0 252H400V300H0" fill="#fffdf6" />
-                    </g>
-                </svg>
+                <img class="welcome-logo" src="__ROOT__icon.svg" alt="" width="220" height="220" />
                 <h1>Your photo libraries</h1>
                 <p>
                     Browse and edit photos directly in your own AWS storage.
                     Your connections stay in this browser.
                 </p>
+                <small class="welcome-credit">
+                    powered by
+                    <a class="publisher" title="Visit Industrial Curiosity" href="https://industrialcuriosity.com/" target="_blank" rel="noopener noreferrer">
+                        <img src="__ROOT__industrial-curiosity.png" alt="" />
+                        <span>industrial curiosity</span>
+                    </a>
+                </small>
             </section>
             <section id="panel">
                 <div id="trust" hidden>

@@ -1,1 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#125953"/><path d="M11 45 25 24 37 42 45 32 54 46H11Z" fill="#faf7ed"/><circle cx="43" cy="19" r="7" fill="#ffba68"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <rect width="100" height="100" fill="#125953"/>
+  <g transform="translate(10 7) rotate(6)">
+    <rect width="67" height="65" rx="1" fill="#faf7ed"/>
+    <g fill="#125953">
+      <path id="holes" d="M4 4h6v6H4zM15 4h6v6h-6zM26 4h6v6h-6zM37 4h6v6h-6zM48 4h6v6h-6zM59 4h5v6h-5z"/>
+      <use href="#holes" y="51"/>
+      <rect x="4" y="14" width="59" height="37" rx="1"/>
+    </g>
+    <path fill="#faf7ed" d="M4 45 16 33h3l10-11 14 12 6-5 14 12v5H4z"/>
+  </g>
+  <path fill="#faf7ed" stroke="#125953" stroke-width="1.5" d="M102 66C90 54 90 52 73 59Q71 60 71 69Q75 72 84 68Q84 73 92 79Q89 83 88 87L91 91Q83 87 78 79C69 64 59 68 60 77C61 84 71 91 73 102H102Z"/>
+</svg>

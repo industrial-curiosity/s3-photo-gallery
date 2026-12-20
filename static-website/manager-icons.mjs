@@ -18,15 +18,14 @@ export function icon(control, label) {
 
 export function mediaMenu(trashed, rotate, move, download) {
     const menu = document.createElement("details");
+    const boundary = () => menu.closest(".mg-full,.mg-stage,.mg-grid");
     menu.className = "mg-menu";
     const summary = icon(document.createElement("summary"), "Item actions");
     const actions = document.createElement("div");
     menu.append(summary, actions);
     function place() {
         if (!menu.open || !menu.isConnected) return;
-        const bounds = menu
-            .closest(".mg-stage,.mg-grid")
-            .getBoundingClientRect();
+        const bounds = boundary().getBoundingClientRect();
         const trigger = summary.getBoundingClientRect();
         const left = Math.max(0, bounds.left);
         const right = Math.min(innerWidth, bounds.right);
@@ -37,7 +36,10 @@ export function mediaMenu(trashed, rotate, move, download) {
         actions.style.maxWidth = Math.max(0, right - left) + "px";
         actions.style.maxHeight = Math.max(0, above, below) + "px";
         const box = actions.getBoundingClientRect();
-        const x = Math.max(left, Math.min(right, trigger.right) - box.width);
+        const preferredLeft = menu.closest(".mg-full")
+            ? trigger.left
+            : trigger.right - box.width;
+        const x = Math.max(left, Math.min(right - box.width, preferredLeft));
         const y =
             below >= box.height || below >= above
                 ? trigger.bottom
@@ -48,9 +50,7 @@ export function mediaMenu(trashed, rotate, move, download) {
     function fit() {
         if (!menu.open || !menu.isConnected) return;
         const trigger = summary.getBoundingClientRect();
-        const bounds = menu
-            .closest(".mg-stage,.mg-grid")
-            .getBoundingClientRect();
+        const bounds = boundary().getBoundingClientRect();
         const top = Math.max(0, bounds.top);
         const bottom = Math.min(innerHeight, bounds.bottom);
         if (
@@ -69,7 +69,7 @@ export function mediaMenu(trashed, rotate, move, download) {
         document.removeEventListener("scroll", place, true);
         if (!menu.open || !menu.isConnected) return;
         observer = new ResizeObserver(fit);
-        observer.observe(menu.closest(".mg-stage,.mg-grid"));
+        observer.observe(boundary());
         window.addEventListener("resize", fit);
         document.addEventListener("scroll", place, true);
         fit();

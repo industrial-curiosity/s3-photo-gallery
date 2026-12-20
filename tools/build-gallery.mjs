@@ -12,7 +12,7 @@ const src = "static-website";
 const stamp = new Date().toISOString().replace(/\D/g, "");
 const version = stamp.slice(2, 8) + "." + stamp.slice(8, 12);
 const files = readdirSync(src).filter(
-    (f) => /\.(css|svg|mjs|webmanifest)$/.test(f) && f !== "sw.mjs",
+    (f) => f === "industrial-curiosity.png" || /\.(css|svg|mjs|webmanifest)$/.test(f) && f !== "sw.mjs",
 );
 const storage = await build({
     entryPoints: [src + "/storage.mjs"],

@@ -283,7 +283,7 @@ export function edit(
         root,
         bulk ? "Edit labels on " + items.length + " selected items" : item.name,
         `
- ${bulk ? "<p>Tags in the field apply to every selected item. Delete a shared tag to remove it from all items.</p>" : '<section class="mg-stage"><button aria-label="Previous item">‹</button><div class="mg-frame"><div class="mg-media"></div><label class="mg-full-select"><input type="checkbox"> Select in fullscreen</label><button class="mg-expand"></button></div><button aria-label="Next item">›</button></section><div class="mg-original"><button>Open original</button><label><input type="checkbox"> Select item</label></div>'}
+ ${bulk ? "<p>Tags in the field apply to every selected item. Delete a shared tag to remove it from all items.</p>" : '<section class="mg-stage"><button aria-label="Previous item">‹</button><div class="mg-frame"><div class="mg-media"></div><label class="mg-full-select"><input type="checkbox"> Select in fullscreen</label><div class="mg-view-controls"><button class="mg-expand"></button></div></div><button aria-label="Next item">›</button></section><div class="mg-original"><button>Open original</button><label><input type="checkbox"> Select item</label></div>'}
  <form>
  ${bulk ? "" : '<label>Title<input name="title"></label><label>Description<textarea name="description" rows="3"></textarea></label><button type="button">Edit date</button><label hidden>Capture date and offset<input name="date" placeholder="2025-12-31T12:00:00+02:00"></label>'}
  <label>Category<input name="category" autocomplete="off"></label>
@@ -481,9 +481,18 @@ export function edit(
         );
         panel.addEventListener("close", () => (menu.open = false));
         expand.before(menu);
+        const controls = stage.querySelector(".mg-view-controls");
+        const frame = stage.querySelector(".mg-frame");
+        const close = panel.querySelector('.mg-bar [aria-label="Close"]');
         function expandView() {
             panel.classList.toggle("mg-full", full);
-            if (full) fullscreenCheck.focus({ preventScroll: true });
+            if (full) {
+                close.before(controls);
+                fullscreenCheck.focus({ preventScroll: true });
+            } else if (controls.parentElement !== frame) {
+                frame.append(controls);
+                expand.focus({ preventScroll: true });
+            }
             icon(expand, full ? "Exit fullscreen" : "View fullscreen");
         }
         expand.onclick = () => {

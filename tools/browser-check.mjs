@@ -10,6 +10,7 @@ const types = {
     ".js": "text/javascript",
     ".mjs": "text/javascript",
     ".css": "text/css",
+    ".png": "image/png",
     ".svg": "image/svg+xml",
     ".json": "application/json",
     ".webmanifest": "application/manifest+json",
@@ -40,7 +41,7 @@ const server = createServer((req, res) => {
         return;
     }
     res.setHeader("content-type", types[extname(file)]);
-    if (!hostedMode) return res.end(readFileSync(file));
+    if (!hostedMode || path.endsWith(".png")) return res.end(readFileSync(file));
     // Serve two distinct releases on localhost with the hosted trust gate enabled.
     const version = pathname.startsWith("/v/")
         ? pathname.split("/")[2]
@@ -65,10 +66,53 @@ async function markTest(context) {
         }),
     );
 }
+async function checkViewerControls(page) {
+    // Check before any Playwright action can scroll a clipped control into view.
+    const controls = await page.locator("dialog.mg-full").evaluate((dialog) => {
+        const viewport = window.visualViewport;
+        return ["Item actions", "Exit fullscreen", "Close"].map((label) => {
+            const control = dialog.querySelector('[aria-label="' + label + '"]');
+            const box = control.getBoundingClientRect();
+            return {
+                label,
+                left: box.left - viewport.offsetLeft,
+                top: box.top - viewport.offsetTop,
+                right: viewport.offsetLeft + viewport.width - box.right,
+                bottom: viewport.offsetTop + viewport.height - box.bottom,
+                width: box.width,
+                height: box.height,
+                reachable: control.contains(document.elementFromPoint(
+                    box.left + box.width / 2, box.top + box.height / 2,
+                )),
+            };
+        });
+    });
+    const geometry = JSON.stringify(controls);
+    for (const control of controls) {
+        assert(control.reachable && control.width >= 24 && control.height >= 24, geometry);
+        assert(Math.min(control.left, control.top, control.right, control.bottom) >= 0, geometry);
+    }
+    const panel = page.locator("dialog.mg-full .mg-menu[open] > div");
+    if (await panel.isVisible()) {
+        const title = await page.locator("dialog.mg-full .mg-bar strong").boundingBox();
+        assert((await panel.boundingBox()).x >= title.x + title.width, geometry);
+    }
+    const [menu, exit, close] = controls;
+    assert(close.right <= 16 && close.top <= 16, geometry);
+    assert(menu.left + menu.width < exit.left && exit.left + exit.width < close.left, geometry);
+    assert(menu.top === exit.top && exit.top === close.top, geometry);
+}
+
 async function checkFullscreen(page) {
     const media = page.locator(".mg-full .mg-media :is(img,video)");
     await page.locator(".mg-full .mg-resolution").waitFor();
     const { width, height } = page.viewportSize();
+    const menu = page.locator('.mg-full summary[aria-label="Item actions"]');
+    await checkViewerControls(page);
+    await menu.click();
+    await page.locator('.mg-full .mg-menu [aria-label="Rotate left"]').waitFor();
+    await menu.press("Escape");
+    await page.focus(".mg-full-select input");
     const box = await media.boundingBox();
     for (const [key, expected] of Object.entries({ x: 0, y: 0, width, height }))
         assert(
@@ -160,11 +204,12 @@ async function checkNavigation(browser) {
                 complete = false,
                 dates,
                 trash = false,
+                photoName = "hill.jpg",
             ) => {
                 manager.update(
                     Array.from({ length: count }, (_, i) => ({
                         id: String(i).padStart(3, "0"),
-                        name: i ? "clip.webm" : "hill.jpg",
+                        name: i ? "clip.webm" : photoName,
                         title: String(i).padStart(3, "0"),
                         kind: i === 1 ? "video" : "image",
                         date: dates?.[i] ?? "2024-03-15T00:15:00+02:00",
@@ -412,7 +457,7 @@ async function checkMenus(page, context) {
         );
         const controls = await menu.evaluate((el) => {
             const bounds = el
-                .closest(".mg-stage,.mg-grid")
+                .closest(".mg-full,.mg-stage,.mg-grid")
                 .getBoundingClientRect();
             return [...el.querySelectorAll("button")].map((button) => {
                 const box = button.getBoundingClientRect();
@@ -441,7 +486,7 @@ async function checkMenus(page, context) {
                 await menu.evaluate((el) => ({
                     viewport: [innerWidth, innerHeight],
                     container: el
-                        .closest(".mg-stage,.mg-grid")
+                        .closest(".mg-full,.mg-stage,.mg-grid")
                         .getBoundingClientRect()
                         .toJSON(),
                     trigger: el.firstChild.getBoundingClientRect().toJSON(),
@@ -467,7 +512,7 @@ async function checkMenus(page, context) {
     for (const trash of [false, true]) {
         await page.evaluate((trash) => {
             window.openFixture(trash ? "trash" : "actions");
-            window.publish(2, true, undefined, trash);
+            window.publish(2, true, undefined, trash, "long-file-name-".repeat(20) + ".jpg");
         }, trash);
         if (trash) await page.selectOption("[name=status]", "trash");
         await trigger.waitFor();
@@ -491,14 +536,18 @@ async function checkMenus(page, context) {
             await checkBounds(trash);
             await dismiss(editor);
             await page.click("dialog .mg-expand");
+            await checkViewerControls(page);
             await editor.tap();
             await checkBounds(trash);
             if (viewport === portrait) {
-                await page.setViewportSize(landscape);
-                await checkBounds(trash);
+                for (const width of [1280, 641, 640, 639, 480, 320, 280, 640]) {
+                    await page.setViewportSize({ width, height: landscape.height });
+                    await checkBounds(trash);
+                    await checkViewerControls(page);
+                }
             }
             await dismiss(editor);
-            await page.keyboard.press("Escape");
+            await page.locator('dialog [aria-label="Close"]').tap();
             await page
                 .locator("#gallery dialog")
                 .waitFor({ state: "detached" });
@@ -921,6 +970,27 @@ try {
             await brand.locator("span").textContent(),
             "industrial curiosity",
         );
+        const welcome = page.locator("#welcome");
+        const mark = welcome.locator(":scope > img");
+        await mark.waitFor();
+        assert.equal(await mark.getAttribute("src"), await page.getAttribute("#mast > img", "src"));
+        assert(await mark.evaluate((img) => img.naturalWidth > 0));
+        const attribution = welcome.locator("small");
+        assert.equal((await attribution.innerText()).replace(/\s+/g, " ").trim(),
+            "powered by industrial curiosity");
+        assert(!(await brand.innerText()).includes("powered by"));
+        for (const credit of [brand.locator("a"), attribution.locator("a")]) {
+            assert.equal(await credit.getAttribute("href"), "https://industrialcuriosity.com/");
+            assert.equal(await credit.getAttribute("target"), "_blank");
+            assert.equal(await credit.getAttribute("rel"), "noopener noreferrer");
+            const icon = credit.locator("img");
+            assert.equal(await icon.getAttribute("src"), await brand.locator("img").getAttribute("src"));
+            assert(await icon.evaluate((img) => {
+                const size = parseFloat(getComputedStyle(img.parentElement).fontSize);
+                return img.naturalWidth > 0 && img.width === size && img.height === size &&
+                    new URL(img.src).origin === location.origin;
+            }));
+        }
         const titleBox = await brand.locator("strong").boundingBox();
         const creditBox = await brand.locator("span").boundingBox();
         assert(creditBox.y >= titleBox.y + titleBox.height);

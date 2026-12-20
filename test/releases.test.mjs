@@ -12,6 +12,7 @@ const current = "250103.0000-111111111111";
 const abandoned = "250104.0000-222222222222";
 const oldest = "241201.0000-333333333333";
 const files = (tag) => [
+    "v/" + tag + "/industrial-curiosity.png",
     "v/" + tag + "/index.html",
     "v/" + tag + "/app.mjs",
     "sw-" + tag + ".js",
@@ -88,6 +89,7 @@ test("publisher keeps the actual previous release across pages and abandoned upl
         "v/manual/app.mjs",
         "sw-custom.js",
         "media/one",
+        "v/" + oldest + "/private.png",
         "v/" + oldest + "/nested/private.jpg",
     ];
     const old = Array.from(
@@ -107,7 +109,7 @@ test("publisher keeps the actual previous release across pages and abandoned upl
     assert.deepEqual([...site.objects], keep);
     assert.deepEqual(
         site.deletions.map((keys) => keys.length),
-        [1000, 16],
+        [1000, 18],
     );
     await site.clean(previous);
     assert.equal(site.deletions.length, 2);
