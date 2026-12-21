@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <rect width="100" height="100" fill="#125953"/>
+  <g>
+    <animateTransform attributeName="transform" type="rotate"
+      values="-2.5 72 67;2.5 72 67;-2.5 72 67" dur="2.4s" repeatCount="indefinite"
+      calcMode="spline" keyTimes="0;0.5;1" keySplines=".42 0 .58 1;.42 0 .58 1"/>
+    <g transform="translate(10 7) rotate(6)">
+      <rect width="67" height="65" rx="1" fill="#faf7ed"/>
+      <g fill="#125953">
+        <path id="holes" d="M4 4h6v6H4zM15 4h6v6h-6zM26 4h6v6h-6zM37 4h6v6h-6zM48 4h6v6h-6zM59 4h5v6h-5z"/>
+        <use href="#holes" y="51"/>
+        <rect x="4" y="14" width="59" height="37" rx="1"/>
+      </g>
+      <!-- Two joined ridgelines travel exactly one window width per loop. -->
+      <clipPath id="window"><rect width="59" height="37"/></clipPath>
+      <g transform="translate(4 14)" clip-path="url(#window)">
+        <path fill="#faf7ed" d="M0 31l12-12h3l10-11 14 12 6-5 14 16
+                                      l12-12h3l10-11 14 12 6-5 14 16V32H0Z">
+          <animateTransform attributeName="transform" type="translate"
+            from="0 0" to="-59 0" dur="2.4s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+    <path fill="#faf7ed" stroke="#125953" stroke-width="1.5" d="M106 69C90 54 90 52 73 59Q71 60 71 69Q75 72 84 68Q84 73 92 79Q89 83 88 87L91 91Q83 87 78 79C69 64 59 68 60 77C61 84 71 91 75 106H106Z"/>
+  </g>
+</svg>

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Film loader for originals] - 2026-12-21
+
+### Added
+
+- The editor and fullscreen viewer show a moving film frame while an original photo or the first frame of a video loads.
+
 ## [Photo and video zoom] - 2026-12-21
 
 ### Added

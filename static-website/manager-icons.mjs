@@ -21,6 +21,14 @@ export function icon(control, label) {
     return control;
 }
 
+export function mediaLoader() {
+    const loader = document.createElement("span");
+    loader.className = "mg-loader";
+    loader.setAttribute("role", "status");
+    loader.setAttribute("aria-label", "Loading original");
+    return loader;
+}
+
 export function mediaMenu(trashed, rotate, move, download) {
     const menu = document.createElement("details");
     const boundary = () => menu.closest(".mg-full,.mg-stage,.mg-grid");

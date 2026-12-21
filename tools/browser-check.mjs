@@ -351,6 +351,20 @@ async function ignoresWheel(locator, modifiers = {}) {
     );
 }
 
+async function checkFilmLoader(page) {
+    const loader = page.getByRole("status", { name: "Loading original" });
+    await loader.waitFor({ state: "visible" });
+    const background = await loader.evaluate(
+        (node) => getComputedStyle(node).backgroundImage,
+    );
+    assert.match(background, /^url\(".*\/loader\.svg"\)$/);
+    await page.evaluate(async (url) => {
+        const film = new Image();
+        film.src = url;
+        await film.decode();
+    }, background.slice(5, -2));
+}
+
 async function checkInspection(browser) {
     const desktop = { width: 1280, height: 850 };
     const context = await browser.newContext({
@@ -396,8 +410,8 @@ async function checkInspection(browser) {
                     preview: async () => URL.createObjectURL(photo),
                     original: async (item) => {
                         window.originalReads++;
-                        if (window.holdRenewal)
-                            await new Promise(resolve => window.finishRenewal = resolve);
+                        if (window.holdOriginal)
+                            await new Promise(resolve => window.finishOriginal = resolve);
                         if (window.failOriginal) return null;
                         if (videos)
                             return item.title === "Missing" ? silent : audible;
@@ -460,6 +474,7 @@ async function checkInspection(browser) {
             await resolution.isVisible(),
             await page.locator("dialog.mg-full").isVisible(),
         );
+        assert.equal(await frame.locator(".mg-loader").count(), 0);
         // Measure after layout and ResizeObserver have both run.
         await page.evaluate(
             () =>
@@ -554,7 +569,14 @@ async function checkInspection(browser) {
         assert.equal(await scroll(), initial);
     }
     await ignoresWheel(page.locator('[aria-label="Edit Beach"] img'));
+    await page.evaluate(() => (window.holdOriginal = true));
     await page.click('[aria-label="Edit Beach"]');
+    await checkFilmLoader(page);
+    await page.evaluate(() => {
+        window.holdOriginal = false;
+        window.finishOriginal();
+        window.finishOriginal = undefined;
+    });
     await view(1);
     for (const modifier of ["ctrlKey", "metaKey", "shiftKey", "altKey"])
         await ignoresWheel(photo, { [modifier]: true });
@@ -711,6 +733,20 @@ async function checkInspection(browser) {
     await page.evaluate(() => window.openInspectionLibrary("second"));
     await page.click('[aria-label="Edit Beach"]');
     await view(1);
+    await page.evaluate(() => (window.holdOriginal = true));
+    await page.focus("dialog .mg-expand");
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => !!window.finishOriginal);
+    await checkFilmLoader(page);
+    await page.evaluate(() => (window.holdOriginal = false));
+    await page.keyboard.press("ArrowRight");
+    await page.waitForSelector('dialog[aria-label="River"]');
+    await view(1);
+    await page.evaluate(() => {
+        window.finishOriginal();
+        window.finishOriginal = undefined;
+    });
+    await view(1);
     await checkVideoInspection(page);
     assert.deepEqual(errors, []);
     await context.close();
@@ -810,10 +846,18 @@ async function checkVideoInspection(page) {
             v.dispatchEvent(new Event("error"));
             await loaded;
         });
-    await page.evaluate(() => window.openInspectionLibrary("movies", true));
+    await page.evaluate(() => {
+        window.openInspectionLibrary("movies", true);
+        document.addEventListener("loadedmetadata", ({ target }) => {
+            if (target.matches("dialog video"))
+                window.loadingAtMetadata = !!target.parentElement.querySelector(".mg-loader");
+        }, true);
+    });
     await page.waitForSelector("article .mg-duration");
     await page.click('[aria-label="Edit Beach"]');
     await ready();
+    assert(await page.evaluate(() => window.loadingAtMetadata));
+    await frame.locator(".mg-loader").waitFor({ state: "detached" });
     await page.waitForFunction(
         () => document.querySelector("dialog video").currentTime > 0,
     );
@@ -1080,17 +1124,17 @@ async function checkVideoInspection(page) {
     assert(await page.evaluate(() => window.previousPlayer.paused));
     await wheel(-400);
     await video.evaluate((v) => {
-        window.holdRenewal = true;
+        window.holdOriginal = true;
         window.previousPlayer = v;
         v.dispatchEvent(new Event("error"));
     });
-    await page.waitForFunction(() => !!window.finishRenewal);
+    await page.waitForFunction(() => !!window.finishOriginal);
     assert.equal(await bar.count(), 0);
     assert(await video.isHidden());
     await page.evaluate(() => {
-        window.holdRenewal = false;
+        window.holdOriginal = false;
         window.openInspectionLibrary("final", true);
-        window.finishRenewal();
+        window.finishOriginal();
     });
     await page.click('[aria-label="Edit Beach"]');
     await ready();
@@ -3238,7 +3282,10 @@ async function checkGallery(browser) {
                             if (!window.brokenVideo) return window.review ? audible : clip;
                             // An undecodable original followed by a failed URL renewal.
                             root.dataset.videoReads = ++videoReads;
-                            if (videoReads > 1) return null;
+                            if (videoReads > 1) {
+                                await new Promise((resolve) => (window.failRenewal = resolve));
+                                return null;
+                            }
                         }
                         return document.querySelector("link[rel=icon]").href;
                     },
@@ -3715,12 +3762,17 @@ async function checkGallery(browser) {
         });
         await page.click("article .mg-expand");
         await page.waitForFunction(() => Boolean(window.signVideo));
+        await checkFilmLoader(page);
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await checkFilmLoader(page);
+        await page.emulateMedia({ reducedMotion: "no-preference" });
         await page.keyboard.press("Escape");
         await page.waitForSelector("#gallery dialog", { state: "detached" });
         await page.evaluate(() => {
             window.delayVideo = false;
             window.signVideo();
         });
+        assert.equal(await page.locator(".mg-loader").count(), 0);
         assert.equal(await page.evaluate(() => window.plays), beforeDelay);
         for (const size of ["Large", "Small", "Medium"]) {
             await page.getByLabel("Thumbnail size").first().selectOption(size);
@@ -3780,13 +3832,31 @@ async function checkGallery(browser) {
         await page.waitForSelector(".mg-duration");
         await page.evaluate(() => (window.brokenVideo = true));
         await page.click('[aria-label="Edit Trial 2"]');
+        await page.waitForFunction(() => !!window.failRenewal);
+        await checkFilmLoader(page);
+        await page.evaluate(() => window.failRenewal());
         await page.waitForSelector('.mg-media:text-is("Original unavailable")');
+        assert.equal(await page.locator(".mg-loader").count(), 0);
         assert.equal(
             await page.getAttribute("#gallery", "data-video-reads"),
             "2",
         );
         await page.keyboard.press("Escape");
-        await page.evaluate(() => (window.brokenVideo = false));
+        await page.evaluate(() => {
+            window.brokenVideo = false;
+            window.signVideo = undefined;
+            window.delayVideo = true;
+        });
+        await page.click('[aria-label="Edit Trial 2"]');
+        await page.waitForFunction(() => !!window.signVideo);
+        await checkFilmLoader(page);
+        await page.evaluate(() => {
+            window.delayVideo = false;
+            window.signVideo();
+        });
+        await page.waitForSelector(".mg-media video");
+        await page.waitForSelector(".mg-loader", { state: "detached" });
+        await page.keyboard.press("Escape");
         const action = async (name) => {
             await page.click("article summary");
             await page.click('article [aria-label="' + name + '"] svg');

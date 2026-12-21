@@ -2,7 +2,7 @@ import { dateFilters } from "./manager-calendar.mjs";
 import { videoLengths } from "./manager-duration.mjs";
 import { linked, linkChanges } from "./manager-duplicates.mjs";
 import { get as readLocal, saveLinks } from "./storage.mjs";
-import { icon, mediaMenu } from "./manager-icons.mjs";
+import { icon, mediaLoader, mediaMenu } from "./manager-icons.mjs";
 import { ask, edit } from "./manager-editor.mjs";
 import { manifestLimit, undoLimit } from "./actions.mjs";
 import { Selection } from "./selection.mjs";
@@ -439,16 +439,23 @@ export function mount(
                     const latest = displayedRecords.get(item.id);
                     image.alt = latest.title || latest.name;
                 }
-                container.replaceChildren(image);
+                if (large) container.append(image);
+                else container.replaceChildren(image);
                 image.src = source;
                 if (video) play();
             } catch {
                 failure();
             }
         }
-        container.textContent = "Loading…";
-        if (large) load();
-        else {
+        if (large) {
+            const loader = mediaLoader();
+            container.replaceChildren(loader);
+            image.addEventListener(video ? "loadeddata" : "load", () => loader.remove(), {
+                once: true,
+            });
+            load();
+        } else {
+            container.textContent = "Loading…";
             observer = new IntersectionObserver(
                 (entries) => {
                     if (entries.some((e) => e.isIntersecting)) load();

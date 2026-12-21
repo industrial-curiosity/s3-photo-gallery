@@ -329,6 +329,16 @@
     color: #fff;
     border: 0;
 }
+.mg-loader {
+    position: absolute;
+    width: min(5rem, 75cqw, 75cqh);
+    aspect-ratio: 1;
+    background: url("./loader.svg") center / contain no-repeat;
+    pointer-events: none;
+}
+.mg-loader + :is(img, video) {
+    opacity: 0;
+}
 .mg-stage :is(img, video).mg-zoomed {
     cursor: grab;
     user-select: none;
