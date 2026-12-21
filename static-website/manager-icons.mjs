@@ -1,4 +1,9 @@
 const paths = {
+    Play: "M6 4v16l13-8z",
+    Pause: "M6 4h4v16H6zM14 4h4v16h-4z",
+    Replay: "M4 4v6h6M4 10a8 8 0 1 1 1 7",
+    Mute: "M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 5q7 7 0 14",
+    Unmute: "M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6",
     "View fullscreen": "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
     "Exit fullscreen": "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
     "Rotate left": "M3 4v6h6M3 10a9 9 0 1 1 1 7",

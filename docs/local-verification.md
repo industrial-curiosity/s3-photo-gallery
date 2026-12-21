@@ -7,6 +7,10 @@ The [AWS rehearsal](gallery-rehearsal.md) was a one-off. All routine tests use s
 - Run `npm run test:browser -- --measure` to add 20 desktop cold and warm single-preview trials and 20 cached page changes at each viewport width. The latter uses 50,000 synthetic items, 20 items per page and a small image preloaded into IndexedDB for the tested pages. It times Next through decoding the visible previews.
 - Run `npm run benchmark` for a separate 50,000-item local indexing, search and transfer estimate.
 
+Run `npm run test:browser -- --zoom-only` for the photo and video inspection checks alone. The full browser suite includes these checks. A marked photo and local WebM clips exercise wheel anchoring, the 1× and 10× limits, bounded dragging, cancellation, rotation, fullscreen and resize round trips. The checks also cover draft navigation, unavailable media and library isolation and count original requests during inspection.
+
+In the editor and fullscreen, the browser checks verify that a quick mouse click on the video picture toggles playback exactly once at 1×, intermediate zoom and 10×. They cover the [click limits](gallery-design.md#manager-behavior-and-writes) of 300 ms and 5 CSS pixels, small pointer movements, holds, drags that reverse direction or reach an edge, and interrupted presses. Video checks also cover playing and paused zoom, fixed playback controls, keyboard access, touch reveal, replay, unavailable seeking, blocked playback and signed URL renewal.
+
 ## Automatic updates and release retention
 
 Run `npm run test:browser` to exercise failed installation and offline reopening, then simultaneous idle, editing and offline tabs. The test simulates one tab reporting offline while the others install the update. It holds a save open across the reload check and verifies the saved record and connection after reload.
@@ -17,7 +21,7 @@ Run `node --test test/releases.test.mjs test/client.test.mjs` for cooldowns, pag
 
 Run `npm run test:browser` against the packaged shell. The synthetic snapshot advances between pointer down and release, changes page bounds and restores a deeper tab position. Checks compare the rendered IDs, selection anchor and both pagers. The test reloads offline and exercises one-sided dates, calendar cancellation, keyboard selection, invalid input and original-day filtering across a UTC boundary.
 
-The same run opens thumbnail, editor and fullscreen menus in Library and Trash at 1280 × 850, 320 × 640 and 640 × 320. It checks clipping and hit targets across rotation. Fullscreen checks compare photo and video bounds with the viewport, verify aspect-ratio preservation and compare the displayed resolution with decoded dimensions. A separate mock HTTPS origin returns attachments. Chromium download events verify names and bytes for both media types. The checks cover retries, request headers, stale replies after switching libraries and connections without the capability.
+The same run opens thumbnail, editor and fullscreen menus in Library and Trash at 1280 × 850, 320 × 640 and 640 × 320. It checks clipping and hit targets across rotation. At 1× the fullscreen checks compare photo and video bounds with the viewport, verify aspect-ratio preservation and compare the displayed resolution with decoded dimensions. A separate mock HTTPS origin returns attachments. Chromium download events verify names and bytes for both media types. The checks cover retries, request headers, stale replies after switching libraries and connections without the capability.
 
 Run `npm run test` to verify connector rejection, pinned signing, attachment names, expiry and unchanged viewing links. Run `npm run test:stacks` to rebuild and inspect the owner bundle and check the synthesized authorizer and S3 read scope. See [rollout and rollback](operations.md#roll-out-or-reverse-download-support) before using an owner account.
 
@@ -33,7 +37,7 @@ The single-library check widens Chromium from 768 to 3840 CSS pixels at 100%, 10
 
 Chromium decoded audio from `test/fixtures/tone.webm` with sound enabled and started muted after the preference changed. The browser suite compared the native control strip before and after mouse movement at 1280 pixels and an emulated tap at 390 pixels. Controls appeared and hid during idle playback. At 640 × 320 the video received pointer hits along the control strip at all four rotations. After simulated autoplay denial, clicking or tapping native Play started unmuted playback in the editor and fullscreen.
 
-For a device check, open an audio-bearing video with sound enabled, listen for audio, pause, seek and switch views. Confirm volume, mute and position survive. Move the pointer or tap to reveal controls, then let playback continue until they hide. Repeat with autoplay blocked and press Play. Check the muted preference after reload. Native timing and policy vary by browser. The automated checks cannot establish speaker output or physical phone behavior.
+For a device check, open a video with sound enabled, listen for audio, pause, seek and switch views. Confirm volume, mute and position survive. Move the pointer or tap to reveal controls, then let playback continue until they hide. With a mouse, quickly click the picture to pause and click again to resume. Repeat halfway through zooming in and at 10×. Drag while playing and paused and confirm playback stays in the same state. Check that the playback bar stays fixed and that seeking and mute work. Return to 1× and check native controls. Repeat with autoplay blocked and press Play. Check the muted preference after reload. Native timing and policy vary by browser. The automated checks cannot establish speaker output or physical phone behavior.
 
 ## Local results on 19 December 2026
 

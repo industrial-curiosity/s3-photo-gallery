@@ -1,5 +1,12 @@
 # Changelog
 
+## [Photo and video zoom] - 2026-12-21
+
+### Added
+
+- In the editor and fullscreen, use the mouse wheel to zoom photos and videos up to 10×. Drag to pan. Switching views keeps your zoom level and focal point.
+- Quickly click a video to play or pause at any zoom level. Dragging leaves playback unchanged. Playback controls stay fixed while zoomed in.
+
 ## [Gallery layout when zoomed] - 2026-12-21
 
 ### Fixed

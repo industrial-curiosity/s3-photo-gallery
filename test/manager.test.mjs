@@ -13,6 +13,76 @@ import {
     bulkChanges,
 } from "../static-website/manager-editor.mjs";
 import { page } from "../static-website/manager.mjs";
+import {
+    overNativeControls,
+    togglePlayback,
+    videoGesture,
+} from "../static-website/manager-playback.mjs";
+
+test("video click limits include 300 ms and a five-pixel radius", () => {
+    const press = { clientX: 20, clientY: 35, timeStamp: 1000 };
+    const gesture = (dx, dy, ms) =>
+        videoGesture(press, {
+            clientX: press.clientX + dx,
+            clientY: press.clientY + dy,
+            timeStamp: press.timeStamp + ms,
+        });
+    assert.equal(gesture(3, -4, 300), "click");
+    assert.equal(gesture(0, 0, 301), "hold");
+    assert.equal(gesture(4, -4, 100), "drag");
+    assert.equal(gesture(-6, 0, 400), "drag");
+});
+
+test("playback toggles once and treats an ended video as replayable", () => {
+    const actions = [];
+    const video = {
+        paused: false,
+        ended: false,
+        play: async () => {
+            actions.push("play");
+        },
+        pause: () => actions.push("pause"),
+    };
+    togglePlayback(video);
+    video.ended = true;
+    togglePlayback(video);
+    video.ended = false;
+    video.paused = true;
+    togglePlayback(video);
+    assert.deepEqual(actions, ["pause", "play", "play"]);
+});
+
+test("native video controls keep the rotated edge and leave the center available", () => {
+    for (const size of [90, 400]) {
+        const box = {
+            left: 10,
+            top: 20,
+            right: 10 + size,
+            bottom: 20 + size,
+            width: size,
+            height: size,
+        };
+        const mid = size / 2;
+        const edges = [
+            [mid, size - 10],
+            [10, mid],
+            [mid, 10],
+            [size - 10, mid],
+        ];
+        for (const angle of [0, 90, 180, 270]) {
+            const protectedPoint = (x, y) =>
+                overNativeControls(
+                    { clientX: box.left + x, clientY: box.top + y },
+                    box,
+                    angle,
+                );
+            assert.equal(protectedPoint(mid, mid), false);
+            edges.forEach(([x, y], i) =>
+                assert.equal(protectedPoint(x, y), i * 90 === angle),
+            );
+        }
+    }
+});
 
 const rows = index([
     {

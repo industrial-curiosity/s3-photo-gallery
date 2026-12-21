@@ -329,6 +329,13 @@
     color: #fff;
     border: 0;
 }
+.mg-stage :is(img, video).mg-zoomed {
+    cursor: grab;
+    user-select: none;
+}
+.mg-stage :is(img, video).mg-panning {
+    cursor: grabbing;
+}
 .mg-stage > button:hover {
     background: #255651;
 }
@@ -539,20 +546,63 @@
     gap: .35rem;
 }
 .mg-grid article { user-select: none; }
-.mg-full .mg-media[data-rotation="90"]:has(video) ~ .mg-full-select,
-.mg-full .mg-media[data-rotation="270"]:has(video) ~ .mg-full-select {
+.mg-full .mg-media[data-rotation="90"]:has(video[controls]) ~ .mg-full-select,
+.mg-full .mg-media[data-rotation="270"]:has(video[controls]) ~ .mg-full-select {
     bottom: 1rem;
 }
 /* Native controls rotate with the video. Keep the toolbar and arrows off that edge. */
 .mg-full .mg-media[data-rotation="180"]:has(video) {
     top: 4rem;
 }
-.mg-full .mg-stage:has([data-rotation="90"] video) > button:first-child {
+.mg-full .mg-stage:has([data-rotation="90"] video[controls]) > button:first-child {
     left: 4rem;
 }
-.mg-full .mg-stage:has([data-rotation="270"] video) > button:last-child {
+.mg-full .mg-stage:has([data-rotation="270"] video[controls]) > button:last-child {
     right: 4rem;
 }
 .mg-full .mg-media:is([data-rotation="90"],[data-rotation="270"]):has(video) {
     top: 4rem;
+}
+
+.mg-playback {
+    position: absolute;
+    z-index: 2;
+    inset: auto 0 0;
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .25rem .45rem;
+    background: #102422eb;
+    color: white;
+    font-variant-numeric: tabular-nums;
+}
+.mg-media:not(:has(.mg-panning)) .mg-playback.mg-idle:not(:focus-within, :hover, :active) {
+    opacity: 0;
+    pointer-events: none;
+}
+.mg .mg-playback .mg-icon {
+    flex: none;
+    background: transparent;
+    color: white;
+    width: 2.25rem;
+    height: 2.25rem;
+}
+.mg .mg-playback .mg-icon:hover {
+    background: #14635f;
+}
+.mg .mg-playback input {
+    flex: 1;
+    height: 2rem;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    accent-color: #61e1c0;
+}
+.mg .mg-playback input:last-child {
+    flex: 0 1 22%;
+    max-width: 7rem;
+}
+@container (width < 26rem) {
+    .mg-playback span { display: none; }
 }

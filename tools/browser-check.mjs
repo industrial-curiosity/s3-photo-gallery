@@ -140,6 +140,7 @@ async function checkFullscreen(page) {
 async function checkNativeControls(page, width) {
     const video = page.locator("dialog video");
     const { height } = page.viewportSize();
+    await ignoresWheel(video, { clientY: height - 22 });
     const strip = () =>
         page.screenshot({ clip: { x: 0, y: height - 48, width, height: 48 } });
     await page.mouse.move(1, 1);
@@ -330,6 +331,903 @@ async function checkZoomedGallery(page) {
     await session.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
     await checkBounds(1, false);
     await session.detach();
+}
+
+async function ignoresWheel(locator, modifiers = {}) {
+    assert(
+        await locator.evaluate((element, options) => {
+            const box = element.getBoundingClientRect();
+            return element.dispatchEvent(
+                new WheelEvent("wheel", {
+                    bubbles: true,
+                    cancelable: true,
+                    deltaY: -400,
+                    clientX: box.left + box.width / 2,
+                    clientY: box.top + box.height / 2,
+                    ...options,
+                }),
+            );
+        }, modifiers),
+    );
+}
+
+async function checkInspection(browser) {
+    const desktop = { width: 1280, height: 850 };
+    const context = await browser.newContext({
+        viewport: desktop,
+        hasTouch: true,
+    });
+    await markTest(context);
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(base);
+    await page.waitForSelector("#label");
+    await page.evaluate(
+        async ({ tone, clip }) => {
+            const { mount } = await import(
+                new URL(
+                    "manager.mjs",
+                    document.querySelector("script[type=module]").src,
+                )
+            );
+            const root = document.querySelector("#gallery");
+            document.querySelector("#setup").hidden = true;
+            root.hidden = false;
+            const photo = new Blob(
+                [
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="100%" height="100%" fill="white"/><circle cx="660" cy="400" r="20" fill="red"/></svg>',
+                ],
+                { type: "image/svg+xml" },
+            );
+            const movie = (bytes) =>
+                URL.createObjectURL(
+                    new Blob([new Uint8Array(bytes)], { type: "video/webm" }),
+                );
+            const audible = movie(tone),
+                silent = movie(clip);
+            let manager;
+            window.originalReads = 0;
+            window.openInspectionLibrary = (libraryId, videos = false) => {
+                manager?.destroy();
+                manager = mount(root, {
+                    libraryId,
+                    preview: async () => URL.createObjectURL(photo),
+                    original: async (item) => {
+                        window.originalReads++;
+                        if (window.holdRenewal)
+                            await new Promise(resolve => window.finishRenewal = resolve);
+                        if (window.failOriginal) return null;
+                        if (videos)
+                            return item.title === "Missing" ? silent : audible;
+                        return URL.createObjectURL(
+                            item.title === "Missing"
+                                ? new Blob(["invalid image"])
+                                : photo,
+                        );
+                    },
+                    save: async (changes) => {
+                        if (window.rejectRotation)
+                            throw Error("Rotation failed");
+                        return changes.map(({ item, patch }) => ({
+                            ...item,
+                            ...patch,
+                        }));
+                    },
+                });
+                manager.update(
+                    ["Beach", "Missing", "River", "Trash photo"].map(
+                        (title, index) => ({
+                            id: String(index),
+                            title,
+                            name: title,
+                            kind: videos ? "video" : "image",
+                            rotation: 0,
+                            cloudTrashed: title === "Trash photo",
+                            tags: [],
+                            albums: [],
+                            category: "",
+                            date: "2026-01-01",
+                            revision: "a",
+                            sequence: "1",
+                        }),
+                    ),
+                    true,
+                );
+            };
+            window.openInspectionLibrary("first");
+        },
+        {
+            tone: [...readFileSync("test/fixtures/tone.webm")],
+            clip: [...readFileSync("test/fixtures/65-seconds.webm")],
+        },
+    );
+    const frame = page.locator(".mg-stage .mg-media");
+    const photo = frame.locator("img");
+    const resolution = page.locator(".mg-resolution");
+    const toggle = page.locator("dialog .mg-expand");
+    const near = (value, target) =>
+        assert(
+            Math.abs(value - target) < 1.5,
+            `${value} expected near ${target}`,
+        );
+    async function view(zoom) {
+        await resolution
+            .getByText("Original · 1200 × 800")
+            .waitFor({ state: "attached" });
+        assert.equal(
+            await resolution.isVisible(),
+            await page.locator("dialog.mg-full").isVisible(),
+        );
+        // Measure after layout and ResizeObserver have both run.
+        await page.evaluate(
+            () =>
+                new Promise((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                ),
+        );
+        const box = await frame.boundingBox();
+        const image = await photo.boundingBox();
+        near(image.width, box.width * zoom);
+        near(image.height, box.height * zoom);
+        return {
+            cx: box.x + box.width / 2,
+            cy: box.y + box.height / 2,
+            x: image.x + image.width / 2 - box.x - box.width / 2,
+            y: image.y + image.height / 2 - box.y - box.height / 2,
+            width: box.width,
+            height: box.height,
+        };
+    }
+    async function wheel(delta, dx = 0, dy = 0) {
+        const box = await frame.boundingBox();
+        await page.mouse.move(
+            box.x + box.width / 2 + dx,
+            box.y + box.height / 2 + dy,
+        );
+        await photo.evaluate((image) => {
+            window.wheelDone = new Promise((resolve) =>
+                image.addEventListener("wheel", () => resolve(true), {
+                    once: true,
+                }),
+            );
+        });
+        await page.mouse.wheel(0, delta);
+        await page.waitForFunction(() => window.wheelDone);
+    }
+    async function drag(dx, dy) {
+        const { cx, cy } = await view(2);
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        assert.equal(
+            await photo.evaluate((img) => getComputedStyle(img).cursor),
+            "grabbing",
+        );
+        await page.mouse.move(cx + dx, cy + dy);
+        await page.mouse.up();
+        assert.equal(
+            await photo.evaluate((img) => getComputedStyle(img).cursor),
+            "grab",
+        );
+        return view(2);
+    }
+    async function limits() {
+        const start = await view(1);
+        near(start.x, 0);
+        near(start.y, 0);
+        const scroll = () =>
+            page
+                .locator(".mg-dialog[open]")
+                .evaluate((dialog) => dialog.scrollTop);
+        const initial = await scroll();
+        const marker = Math.min(start.width, start.height * 1.5) * 0.05;
+        await page.mouse.move(start.cx, start.cy);
+        await page.mouse.down();
+        await page.mouse.move(start.cx + 40, start.cy + 40);
+        await page.mouse.up();
+        near((await view(1)).x, 0);
+        await wheel(-400, marker, 20);
+        const enlarged = await view(2);
+        near(enlarged.x + 2 * marker, marker);
+        near(enlarged.y, -20);
+        await wheel(-400);
+        await view(4);
+        await wheel(-400);
+        await view(8);
+        await wheel(-1600);
+        const maximum = await view(10);
+        await wheel(-100, marker, 20);
+        const capped = await view(10);
+        near(capped.x, maximum.x);
+        near(capped.y, maximum.y);
+        await wheel(400, marker, 20);
+        const reduced = await view(5);
+        // Halving zoom moves the measured image center halfway to the pointer.
+        near(reduced.x, (capped.x + marker) / 2);
+        near(reduced.y, (capped.y + 20) / 2);
+        await wheel(1600);
+        await wheel(100);
+        const fit = await view(1);
+        near(fit.x, 0);
+        near(fit.y, 0);
+        assert.equal(await scroll(), initial);
+    }
+    await ignoresWheel(page.locator('[aria-label="Edit Beach"] img'));
+    await page.click('[aria-label="Edit Beach"]');
+    await view(1);
+    for (const modifier of ["ctrlKey", "metaKey", "shiftKey", "altKey"])
+        await ignoresWheel(photo, { [modifier]: true });
+    await ignoresWheel(photo, { deltaY: 0 });
+    await ignoresWheel(photo, { clientX: (await frame.boundingBox()).x + 1 });
+    await photo.evaluate((img) => {
+        const box = img.getBoundingClientRect();
+        for (const [deltaMode, deltaY] of [
+            [WheelEvent.DOM_DELTA_LINE, -25],
+            [WheelEvent.DOM_DELTA_PAGE, 1],
+        ]) {
+            img.dispatchEvent(
+                new WheelEvent("wheel", {
+                    deltaMode,
+                    deltaY,
+                    clientX: box.x + box.width / 2,
+                    clientY: box.y + box.height / 2,
+                }),
+            );
+            const ratio = img.getBoundingClientRect().width / box.width;
+            const expected = deltaY < 0 ? 2 : 2 ** (1 - box.height / 400);
+            if (Math.abs(ratio - expected) > 0.01) throw Error("Wheel units");
+        }
+    });
+    await wheel(1600);
+    await ignoresWheel(toggle);
+    await ignoresWheel(page.locator("input[name=title]"));
+    await limits();
+    await wheel(-400);
+    await photo.evaluate((img) => {
+        const box = img.getBoundingClientRect();
+        for (const [pointerType, button] of [
+            ["touch", 0],
+            ["mouse", 2],
+        ]) {
+            const event = new PointerEvent("pointerdown", {
+                pointerType,
+                button,
+                cancelable: true,
+                clientX: box.left + box.width / 2,
+                clientY: box.top + box.height / 2,
+            });
+            if (!img.dispatchEvent(event)) throw Error("Unexpected pan");
+        }
+    });
+    const moved = await drag(30, -25);
+    near(moved.x, 30);
+    near(moved.y, -25);
+    await toggle.click();
+    const full = await view(2);
+    near(
+        (full.x / Math.min(full.width, full.height * 1.5)) * moved.height * 1.5,
+        30,
+    );
+    near(
+        (full.y / Math.min(full.width, full.height * 1.5)) * moved.height * 1.5,
+        -25,
+    );
+    await page.setViewportSize({ width: 1280, height: 320 });
+    near((await view(2)).x, 0);
+    await page.setViewportSize(desktop);
+    near((await view(2)).x, full.x);
+    await toggle.click();
+    const restored = await view(2);
+    near(restored.x, 30);
+    near(restored.y, -25);
+    assert.equal(await page.evaluate(() => window.originalReads), 1);
+    const edge = await drag(500, 400);
+    near(edge.x, (edge.height * 3 - edge.width) / 2);
+    near(edge.y, edge.height / 2);
+    await page.mouse.move(edge.cx, edge.cy);
+    near((await view(2)).x, edge.x);
+    await photo.evaluate((img) => {
+        img.addEventListener(
+            "pointerdown",
+            (event) => (window.dragId = event.pointerId),
+            { once: true },
+        );
+    });
+    await page.mouse.down();
+    await photo.evaluate((img) => {
+        img.dispatchEvent(
+            new PointerEvent("pointercancel", { pointerId: window.dragId + 1 }),
+        );
+        if (getComputedStyle(img).cursor !== "grabbing")
+            throw Error("Unrelated pointer ended drag");
+        img.dispatchEvent(
+            new PointerEvent("pointercancel", { pointerId: window.dragId }),
+        );
+    });
+    assert.equal(
+        await photo.evaluate((img) => getComputedStyle(img).cursor),
+        "grab",
+    );
+    await page.mouse.move(edge.cx - 60, edge.cy - 60);
+    await page.mouse.up();
+    near((await view(2)).x, edge.x);
+    await page.mouse.move(edge.cx, edge.cy);
+    await page.mouse.down();
+    await page.mouse.move(edge.cx - 5, edge.cy);
+    await photo.evaluate((img) => img.releasePointerCapture(window.dragId));
+    await page.mouse.move(edge.cx - 60, edge.cy);
+    await page.mouse.up();
+    near((await view(2)).x, edge.x - 5);
+    await drag(10, 0);
+    await page.fill("input[name=title]", "Draft");
+    await page.click('[aria-label="Next item"]');
+    await page.getByText("Continue editing", { exact: true }).click();
+    near((await view(2)).x, edge.x);
+    await page.fill("input[name=title]", "Beach");
+    const rotate = async () => {
+        await page.click("dialog .mg-menu summary");
+        await page.click('dialog [aria-label="Rotate right"]');
+    };
+    await page.evaluate(() => (window.rejectRotation = true));
+    await rotate();
+    await page.waitForSelector('dialog output:text("Could not save")');
+    near((await view(2)).x, edge.x);
+    await page.evaluate(() => (window.rejectRotation = false));
+    await rotate();
+    await page.waitForSelector('.mg-media[data-rotation="90"]');
+    await view(1);
+    await wheel(-400);
+    const portrait = await drag(150, -200);
+    near(portrait.x, 0);
+    near(portrait.y, -portrait.height / 2);
+    // Rotation returns focus to the menu, which owns its arrow keys.
+    await page.focus('dialog [aria-label="Next item"]');
+    await page.keyboard.press("ArrowRight");
+    await page.waitForSelector('.mg-stage :text-is("Original unavailable")');
+    await ignoresWheel(frame);
+    await page.keyboard.press("ArrowRight");
+    await view(1);
+    await page.keyboard.press("Escape");
+    await page
+        .locator('article:has([aria-label="Edit River"]) .mg-expand')
+        .click();
+    await limits();
+    await wheel(-400);
+    near((await drag(-50, 25)).x, -50);
+    await page.focus(".mg-full-select input");
+    await page.keyboard.press("Space");
+    assert(await page.isChecked(".mg-full-select input"));
+    await view(2);
+    await page.keyboard.press("Escape");
+    await page.selectOption("select[name=status]", "trash");
+    await page.click('[aria-label="Edit Trash photo"]');
+    await limits();
+    await wheel(-400);
+    await page.keyboard.press("Escape");
+    await page.click('[aria-label="Edit Trash photo"]');
+    await view(1);
+    await wheel(-400);
+    await page.evaluate(() => window.openInspectionLibrary("second"));
+    await page.click('[aria-label="Edit Beach"]');
+    await view(1);
+    await checkVideoInspection(page);
+    assert.deepEqual(errors, []);
+    await context.close();
+}
+
+async function checkVideoInspection(page) {
+    const frame = page.locator(".mg-stage .mg-media");
+    const video = frame.locator("video");
+    const bar = frame.locator(".mg-playback");
+    const control = (label) => bar.getByLabel(label, { exact: true });
+    const toggle = page.locator("dialog .mg-expand");
+    const near = (a, b) =>
+        assert(Math.abs(a - b) < 1.5, `${a} should be near ${b}`);
+    const ready = () =>
+        page.waitForFunction(() => {
+            const v = document.querySelector("dialog video");
+            return v?.readyState >= 2 && v.videoWidth && v.controls;
+        });
+    async function view(zoom) {
+        await page.evaluate(
+            () =>
+                new Promise((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                ),
+        );
+        const box = await frame.boundingBox();
+        const image = await video.boundingBox();
+        near(image.width, box.width * zoom);
+        near(image.height, box.height * zoom);
+        assert.equal(await video.evaluate((v) => v.controls), zoom === 1);
+        assert.equal(await bar.count(), zoom === 1 ? 0 : 1);
+        return {
+            x: image.x + image.width / 2 - box.x - box.width / 2,
+            y: image.y + image.height / 2 - box.y - box.height / 2,
+            width: box.width,
+            height: box.height,
+        };
+    }
+    async function wheel(delta, dx = 0, dy = 0) {
+        const box = await frame.boundingBox();
+        await page.mouse.move(
+            box.x + box.width / 2 + dx,
+            box.y + box.height / 2 + dy,
+        );
+        await video.evaluate(
+            (v, [x, y]) => {
+                const target = document.elementFromPoint(x, y);
+                if (target !== v)
+                    throw Error(
+                        "Wheel target: " + target?.outerHTML.slice(0, 160),
+                    );
+                v.addEventListener("wheel", () => (window.videoWheel = true), {
+                    once: true,
+                });
+            },
+            [box.x + box.width / 2 + dx, box.y + box.height / 2 + dy],
+        );
+        await page.mouse.wheel(0, delta);
+        await page.waitForFunction(() => window.videoWheel);
+        await page.evaluate(() => (window.videoWheel = false));
+    }
+    async function drag(dx, dy, startY = 0) {
+        const box = await frame.boundingBox();
+        const x = box.x + box.width / 2,
+            y = box.y + box.height / 2 + startY;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy);
+        await page.mouse.up();
+    }
+    async function reachable() {
+        assert(
+            await bar.evaluate((el) =>
+                [...el.querySelectorAll("button,input")].every((item) => {
+                    const box = item.getBoundingClientRect();
+                    return (
+                        box.width >= 24 &&
+                        item.contains(
+                            document.elementFromPoint(
+                                box.x + box.width / 2,
+                                box.y + box.height / 2,
+                            ),
+                        )
+                    );
+                }),
+            ),
+            "All zoomed playback controls have unobstructed targets",
+        );
+    }
+    const renew = () =>
+        video.evaluate(async (v) => {
+            const loaded = new Promise((resolve) =>
+                v.addEventListener("loadedmetadata", () => resolve(), {
+                    once: true,
+                }),
+            );
+            v.dispatchEvent(new Event("error"));
+            await loaded;
+        });
+    await page.evaluate(() => window.openInspectionLibrary("movies", true));
+    await page.waitForSelector("article .mg-duration");
+    await page.click('[aria-label="Edit Beach"]');
+    await ready();
+    await page.waitForFunction(
+        () => document.querySelector("dialog video").currentTime > 0,
+    );
+    const opened = await video.evaluate((v) => {
+        window.originalPlayer = v;
+        return { time: v.currentTime, reads: window.originalReads };
+    });
+    await ignoresWheel(video, { ctrlKey: true });
+    const box = await frame.boundingBox();
+    await ignoresWheel(video, { clientY: box.y + box.height - 10 });
+    await wheel(-400, 20, -12);
+    const zoomed = await view(2);
+    near(zoomed.x, -20);
+    near(zoomed.y, 12);
+    await page.waitForFunction(
+        (t) => window.originalPlayer.currentTime > t,
+        opened.time,
+    );
+    const fixed = await bar.boundingBox();
+    await video.evaluate((v) => {
+        window.pictureClicks = 0;
+        v.parentElement.addEventListener("click", (event) => {
+            if (event.target === v) window.pictureClicks++;
+        });
+        v.addEventListener(
+            "pointerdown",
+            (event) => (window.videoPointer = event.pointerId),
+        );
+    });
+    await drag(50, -30);
+    assert.equal(await page.evaluate(() => window.pictureClicks), 0);
+    const moved = await view(2);
+    near(moved.x, zoomed.x + 50);
+    near(moved.y, zoomed.y - 30);
+    assert.deepEqual(await bar.boundingBox(), fixed);
+    await page.mouse.down();
+    await video.evaluate((v) =>
+        v.dispatchEvent(
+            new PointerEvent("pointercancel", {
+                pointerId: window.videoPointer,
+            }),
+        ),
+    );
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.up();
+    near((await view(2)).x, moved.x);
+    assert(await video.evaluate((v) => !v.paused && !v.muted));
+    await toggle.click();
+    const full = await view(2);
+    near(
+        (full.x * moved.height) / Math.min(full.height, (full.width * 9) / 16),
+        moved.x,
+    );
+    near(
+        (full.y * moved.height) / Math.min(full.height, (full.width * 9) / 16),
+        moved.y,
+    );
+    assert(
+        await video.evaluate(
+            (v, reads) =>
+                v === window.originalPlayer &&
+                !v.paused &&
+                window.originalReads === reads,
+            opened.reads,
+        ),
+    );
+    await page.setViewportSize({ width: 320, height: 640 });
+    near((await view(2)).y, 0);
+    await page.setViewportSize({ width: 1280, height: 850 });
+    near((await view(2)).y, full.y);
+    await page.mouse.move(150, 150);
+    await page.waitForFunction(
+        () =>
+            getComputedStyle(document.querySelector(".mg-playback")).opacity ===
+            "0",
+    );
+    await page.mouse.click(150, 150);
+    await control("Play").waitFor();
+    assert(await video.evaluate((v) => v.paused));
+    await control("Play").click();
+    await page.focus(".mg-full-select input");
+    await page.mouse.move(150, 150);
+    await page.waitForFunction(
+        () =>
+            getComputedStyle(document.querySelector(".mg-playback")).opacity ===
+            "0",
+    );
+    await page.touchscreen.tap(150, 150);
+    await page.waitForFunction(
+        () =>
+            getComputedStyle(document.querySelector(".mg-playback")).opacity ===
+            "1",
+    );
+    await control("Pause").click();
+    await control("Play").press("ArrowRight");
+    await video.evaluate((v) => {
+        Object.defineProperty(v, "seekable", {
+            configurable: true,
+            value: { length: 0 },
+        });
+        v.dispatchEvent(new Event("progress"));
+    });
+    assert(await control("Seek").isDisabled());
+    await video.evaluate((v) => {
+        delete v.seekable;
+        v.dispatchEvent(new Event("progress"));
+    });
+    await control("Mute").click();
+    await control("Unmute").click();
+    await control("Volume").press("ArrowLeft");
+    await control("Seek").press("Home");
+    await control("Seek").press("ArrowRight");
+    await page.waitForFunction(() => !window.originalPlayer.seeking);
+    const paused = await video.evaluate((v) => v.currentTime);
+    assert(Math.abs(paused - 0.1) < 0.05);
+    await control("Mute").click();
+    await ignoresWheel(control("Seek"));
+    await wheel(-800);
+    await view(8);
+    await wheel(-400);
+    const maximum = await view(10);
+    await wheel(-400, 30, 20);
+    const beforeResize = await view(10);
+    near(beforeResize.x, maximum.x);
+    near(beforeResize.y, maximum.y);
+    await reachable();
+    await page.setViewportSize({ width: 320, height: 640 });
+    near((await view(10)).y, (beforeResize.y * 320) / full.width);
+    await reachable();
+    await page.setViewportSize({ width: 1280, height: 850 });
+    near((await view(10)).y, beforeResize.y);
+    await toggle.click();
+    await view(10);
+    await renew();
+    await page.waitForFunction(() => !window.originalPlayer.seeking);
+    assert(
+        await video.evaluate(
+            (v, time) =>
+                v.paused &&
+                v.muted &&
+                Math.abs(v.volume - 0.99) < 0.001 &&
+                Math.abs(v.currentTime - time) < 0.05,
+            paused,
+        ),
+    );
+    await view(10);
+    await control("Unmute").focus();
+    await wheel(1600);
+    await view(1);
+    assert(
+        await video.evaluate(
+            (v) => v === document.activeElement && v.paused && v.muted,
+        ),
+    );
+    await wheel(-400);
+    await page.fill("input[name=title]", "Draft");
+    await page.keyboard.press("Escape");
+    await page.getByText("Continue editing", { exact: true }).click();
+    await view(2);
+    await page.fill("input[name=title]", "Beach");
+    async function rotate() {
+        await page.click("dialog .mg-menu summary");
+        await page.click('dialog [aria-label="Rotate right"]');
+    }
+    await page.evaluate(() => (window.rejectRotation = true));
+    await rotate();
+    await page.waitForSelector('dialog output:text("Could not save")');
+    await view(2);
+    await page.evaluate(() => (window.rejectRotation = false));
+    await toggle.click();
+    await page.setViewportSize({ width: 640, height: 320 });
+    for (const angle of [90, 180, 270, 0]) {
+        await rotate();
+        await page.waitForSelector(`.mg-media[data-rotation="${angle}"]`);
+        await view(1);
+        // The save status overlaps the frame center in short landscape.
+        await wheel(-400, 0, -40);
+        await drag(300, 180, -40);
+        const edge = await view(2);
+        near(edge.y, edge.height / 2);
+        near(edge.x, angle % 180 ? 0 : (edge.height * 16) / 9 - edge.width / 2);
+        await drag(12, 12, -40);
+        const clamped = await view(2);
+        near(clamped.x, edge.x);
+        near(clamped.y, edge.y);
+        await reachable();
+        await checkViewerControls(page);
+        assert(await video.evaluate((v) => v.paused));
+    }
+    await page.focus(".mg-full-select input");
+    await page.keyboard.press("Space");
+    assert(await page.isChecked(".mg-full-select input"));
+    await page.keyboard.press("ArrowRight");
+    await page.waitForSelector('dialog[aria-label="Missing"]');
+    await ready();
+    await view(1);
+    assert(await page.evaluate(() => window.originalPlayer.paused));
+    await wheel(-400);
+    await page.evaluate(() => (window.failOriginal = true));
+    await video.evaluate((v) => v.dispatchEvent(new Event("error")));
+    await page.waitForSelector('.mg-stage :text-is("Original unavailable")');
+    assert.equal(await bar.count(), 0);
+    await page.evaluate(() => (window.failOriginal = false));
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 390, height: 850 });
+    await page.selectOption("select[name=status]", "trash");
+    await page.waitForSelector("article .mg-duration");
+    await page.evaluate(() => {
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+            if (window.denyPlay) {
+                window.denials++;
+                return Promise.reject(Error("Denied"));
+            }
+            return play.call(this);
+        };
+        window.denials = 0;
+        window.denyPlay = true;
+    });
+    await page.click("article .mg-expand");
+    await ready();
+    await wheel(-400);
+    await view(2);
+    await control("Play").click();
+    assert(await video.evaluate((v) => v.paused));
+    const denials = await page.evaluate(() => window.denials);
+    await video.click();
+    assert(await video.evaluate((v) => v.paused));
+    assert.equal(await page.evaluate(() => window.denials), denials + 1);
+    assert(await control("Play").isVisible());
+    await page.evaluate(() => (window.denyPlay = false));
+    await video.click();
+    await control("Pause").waitFor();
+    await renew();
+    await page.waitForFunction(() => {
+        const player = document.querySelector("dialog video");
+        return !player.paused && player.currentTime > 0;
+    });
+    await view(2);
+    await video.evaluate((v) => (v.currentTime = v.duration));
+    await control("Replay").click();
+    await control("Pause").waitFor();
+    await video.evaluate((v) => (v.currentTime = v.duration));
+    await control("Replay").waitFor();
+    await video.click();
+    await control("Pause").waitFor();
+    assert(await video.evaluate((v) => v.currentTime < 1));
+    await video.evaluate((v) => {
+        Object.defineProperty(v, "volume", { get: () => 1, set: () => {} });
+    });
+    await control("Volume").press("ArrowLeft");
+    assert(await control("Volume").isDisabled());
+    await control("Mute").click();
+    assert(await video.evaluate((v) => v.muted));
+    await toggle.click();
+    await reachable();
+    await video.evaluate((v) => {
+        window.previousPlayer = v;
+    });
+    await page.evaluate(() => window.openInspectionLibrary("other", true));
+    await page.click('[aria-label="Edit Beach"]');
+    await ready();
+    await view(1);
+    assert(await page.evaluate(() => window.previousPlayer.paused));
+    await wheel(-400);
+    await video.evaluate((v) => {
+        window.holdRenewal = true;
+        window.previousPlayer = v;
+        v.dispatchEvent(new Event("error"));
+    });
+    await page.waitForFunction(() => !!window.finishRenewal);
+    assert.equal(await bar.count(), 0);
+    assert(await video.isHidden());
+    await page.evaluate(() => {
+        window.holdRenewal = false;
+        window.openInspectionLibrary("final", true);
+        window.finishRenewal();
+    });
+    await page.click('[aria-label="Edit Beach"]');
+    await ready();
+    await view(1);
+    assert(
+        await page.evaluate(
+            () =>
+                window.previousPlayer.paused &&
+                !window.previousPlayer.hasAttribute("src"),
+        ),
+    );
+
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await page.fill("input[name=title]", "Click test");
+    await video.evaluate((v) => {
+        v.pause();
+        v.muted = true;
+        v.volume = 0.4;
+        v.currentTime = 1;
+    });
+    await page.waitForFunction(
+        () => !document.querySelector("dialog video").seeking,
+    );
+    await video.evaluate((v) => {
+        window.clickPlayer = v;
+        window.clickReads = window.originalReads;
+        window.transitions = [];
+        v.addEventListener(
+            "pointerdown",
+            (event) => (window.videoPointerId = event.pointerId),
+        );
+        for (const name of ["play", "pause"])
+            v.addEventListener(name, () => window.transitions.push(name));
+    });
+    async function transitions(...expected) {
+        // Allow queued native playback events to follow the mouse release.
+        const actual = await video.evaluate(async (v) => {
+            await new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+            return {
+                retained:
+                    v === window.clickPlayer &&
+                    window.originalReads === window.clickReads &&
+                    v.currentTime >= 1,
+                events: window.transitions.splice(0),
+                paused: v.paused,
+                muted: v.muted,
+                volume: v.volume,
+            };
+        });
+        assert.deepEqual(actual, {
+            retained: true,
+            events: expected,
+            paused: expected.at(-1) !== "play",
+            muted: true,
+            volume: 0.4,
+        });
+    }
+    for (const fullscreen of [false, true]) {
+        if (fullscreen) await toggle.click();
+        const bounds = await frame.boundingBox();
+        const x = Math.round(bounds.x + bounds.width / 2),
+            y = Math.round(bounds.y + bounds.height / 2);
+        for (const zoom of [1, 2, 10]) {
+            if (zoom === 2) await wheel(-400, 15, 10);
+            if (zoom === 10) await wheel(-1600);
+            const start = await view(zoom);
+            await page.mouse.click(x, y);
+            await transitions("play");
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x + 3, y + 4);
+            await page.mouse.up();
+            await transitions("pause");
+            assert.deepEqual(await view(zoom), start);
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x + 3, y);
+            await page.mouse.move(x + 6, y);
+            await page.mouse.move(x, y);
+            await page.mouse.up();
+            await transitions();
+            near((await view(zoom)).x, start.x);
+        }
+        await page.mouse.down();
+        await page.waitForTimeout(350);
+        await page.mouse.up();
+        await transitions();
+        await page.keyboard.down("Shift");
+        await page.mouse.down();
+        await page.keyboard.up("Shift");
+        await page.mouse.up();
+        await transitions();
+        await page.mouse.down();
+        await page.keyboard.down("Shift");
+        await page.mouse.up();
+        await page.keyboard.up("Shift");
+        await transitions();
+        await page.mouse.down();
+        await wheel(1600);
+        await page.mouse.up();
+        await transitions();
+        await view(1);
+        const fit = Math.min(bounds.width, (bounds.height * 16) / 9);
+        if (bounds.width - fit > 12) {
+            const left = Math.ceil(x - fit / 2);
+            await page.mouse.click(left - 4, y);
+            await transitions();
+            await page.mouse.move(left + 1, y);
+            await page.mouse.down();
+            await page.mouse.move(left - 2, y);
+            await page.mouse.up();
+            await transitions();
+        }
+        await wheel(-400);
+        await page.mouse.down();
+        await wheel(-400);
+        await page.mouse.up();
+        await transitions();
+        await view(4);
+        await wheel(1600);
+        await view(1);
+        await page.mouse.down();
+        await page.mouse.move(x + 1, y);
+        await video.evaluate((v) =>
+            v.releasePointerCapture(window.videoPointerId),
+        );
+        await page.mouse.up();
+        await transitions();
+        await page.mouse.click(x, y);
+        await transitions("play");
+        await page.mouse.click(x, y);
+        await transitions("pause");
+        assert.equal(await page.inputValue("input[name=title]"), "Click test");
+        assert(!(await page.isChecked(".mg-original input")));
+    }
 }
 
 async function checkRefresh(browser) {
@@ -654,6 +1552,27 @@ async function checkRefresh(browser) {
             await page.keyboard.press("Escape");
         }
     }
+    await page.click('article:has(input[value="021"]) .mg-expand');
+    await page.waitForFunction(
+        () => document.querySelector("dialog video")?.videoWidth,
+    );
+    await page.locator("dialog video").evaluate((v) => {
+        window.lockedPlayer = v;
+        v.dispatchEvent(
+            new WheelEvent("wheel", {
+                deltaY: -400,
+                clientX: innerWidth / 2,
+                clientY: innerHeight / 2,
+            }),
+        );
+    });
+    await page.waitForSelector(".mg-playback");
+    await page.evaluate(() => document.querySelector("#switch").click());
+    await page.waitForFunction(
+        () =>
+            window.lockedPlayer.paused &&
+            !document.querySelector("dialog video,.mg-playback"),
+    );
     await context.close();
 }
 
@@ -1282,9 +2201,7 @@ async function checkMenus(page, context) {
     assert.equal((await requests()).length, 5);
 }
 
-let browser;
-try {
-    browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+async function checkGallery(browser) {
     const hostedContext = await browser.newContext();
     await markTest(hostedContext);
     const hosted = await hostedContext.newPage();
@@ -3334,6 +4251,16 @@ try {
         console.log("Browser pass at", width, "px");
         await context.close();
     }
+}
+
+let browser;
+try {
+    browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+    hostedMode = false;
+    await checkInspection(browser);
+    console.log("Photo and video inspection passed");
+    hostedMode = true;
+    if (!process.argv.includes("--zoom-only")) await checkGallery(browser);
 } finally {
     await browser?.close();
     server.closeAllConnections();

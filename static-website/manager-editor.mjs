@@ -1,4 +1,10 @@
 import { icon, mediaMenu } from "./manager-icons.mjs";
+import {
+    overNativeControls,
+    togglePlayback,
+    videoGesture,
+    zoomPlayback,
+} from "./manager-playback.mjs";
 import { instant } from "./manager-search.mjs";
 
 export function dialog(root, title, body) {
@@ -263,6 +269,240 @@ function tagControls(form, vocabulary, start, removed) {
     refresh();
 }
 
+function mediaInspection(frame, element) {
+    const maxZoom = 10;
+    const pixelsPerDoubling = 400;
+    const pixelsPerLine = 16;
+    let zoom = 1;
+    let centerX = 0.5,
+        centerY = 0.5;
+    let x = 0,
+        y = 0;
+    const video = element instanceof HTMLVideoElement;
+    let suspended = false;
+    let removePlayback;
+    function updatePlayback() {
+        if (!video) return;
+        if (zoom > 1 && !suspended) {
+            removePlayback ??= zoomPlayback(element);
+        } else {
+            removePlayback?.();
+            removePlayback = undefined;
+        }
+    }
+    let drag;
+    let panning = false;
+    element.draggable = false;
+
+    function geometry() {
+        const box = frame.getBoundingClientRect();
+        const sideways = Number(frame.dataset.rotation) % 180 !== 0;
+        const sourceWidth = video ? element.videoWidth : element.naturalWidth;
+        const sourceHeight = video
+            ? element.videoHeight
+            : element.naturalHeight;
+        const width = sideways ? sourceHeight : sourceWidth;
+        const height = sideways ? sourceWidth : sourceHeight;
+        const fit = Math.min(box.width / width, box.height / height);
+        return { box, width: width * fit * zoom, height: height * fit * zoom };
+    }
+
+    function bound(offset, length, available) {
+        const limit = Math.max(0, (length - available) / 2);
+        return Math.min(limit, Math.max(-limit, offset));
+    }
+
+    function position({ box, width, height }, left, top, remember) {
+        if (!width || !height) return;
+        x = bound(left, width, box.width);
+        y = bound(top, height, box.height);
+        // Keep the intended center when a resize temporarily limits panning.
+        if (remember) {
+            centerX = 0.5 - x / width;
+            centerY = 0.5 - y / height;
+        }
+        element.style.translate = zoom === 1 ? "" : `${x}px ${y}px`;
+        element.style.scale = zoom === 1 ? "" : String(zoom);
+        element.classList.toggle("mg-zoomed", zoom > 1);
+    }
+
+    function endDrag(event) {
+        if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+        if (element.hasPointerCapture(drag.pointerId))
+            element.releasePointerCapture(drag.pointerId);
+        drag = undefined;
+        panning = false;
+        element.classList.remove("mg-panning");
+    }
+
+    function layout() {
+        endDrag();
+        if (suspended) return;
+        const size = geometry();
+        position(
+            size,
+            (0.5 - centerX) * size.width,
+            (0.5 - centerY) * size.height,
+            false,
+        );
+    }
+
+    function point(event, { box, width, height }) {
+        const px = event.clientX - box.left - box.width / 2;
+        const py = event.clientY - box.top - box.height / 2;
+        if (Math.abs(px - x) <= width / 2 && Math.abs(py - y) <= height / 2)
+            return { px, py };
+    }
+
+    function modified(event) {
+        return event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
+    }
+
+    function nativeControls(event, box) {
+        return (
+            video &&
+            zoom === 1 &&
+            overNativeControls(event, box, Number(frame.dataset.rotation))
+        );
+    }
+
+    function wheel(event) {
+        if (suspended || modified(event)) return;
+        const size = geometry();
+        if (nativeControls(event, size.box)) return;
+        const pointer = point(event, size);
+        const unit =
+            event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+                ? size.box.height
+                : event.deltaMode === WheelEvent.DOM_DELTA_LINE
+                  ? pixelsPerLine
+                  : 1;
+        if (!pointer || !event.deltaY) return;
+        event.preventDefault();
+        const previous = zoom;
+        const factor = 2 ** ((-event.deltaY * unit) / pixelsPerDoubling);
+        zoom = Math.min(maxZoom, Math.max(1, previous * factor));
+        if (zoom === previous) return;
+        if (video || zoom === 1) endDrag();
+        updatePlayback();
+        const { px, py } = pointer;
+        const ratio = zoom / previous;
+        position(
+            geometry(),
+            px + (x - px) * ratio,
+            py + (y - py) * ratio,
+            true,
+        );
+    }
+
+    // The release owns playback. Cancel the browser's subsequent mouse click
+    // even if the gesture became a drag, a hold or was interrupted.
+    let suppressClick = false;
+    function suppressPictureClick(event) {
+        if (!suppressClick || !event.detail) return;
+        suppressClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+    }
+    if (video) element.addEventListener("click", suppressPictureClick, true);
+    element.addEventListener("wheel", wheel, { passive: false });
+    element.onpointerdown = (event) => {
+        suppressClick = false;
+        if (
+            suspended ||
+            event.pointerType !== "mouse" ||
+            event.button !== 0 ||
+            (!video && zoom === 1)
+        )
+            return;
+        const size = geometry();
+        if (nativeControls(event, size.box)) return;
+        suppressClick = video;
+        if ((video && modified(event)) || !point(event, size)) return;
+        event.preventDefault();
+        element.setPointerCapture(event.pointerId);
+        drag = event;
+        panning = !video;
+        element.classList.toggle("mg-panning", panning);
+    };
+
+    function move(event) {
+        if (drag?.pointerId !== event.pointerId) return;
+        // Keep the press origin until the first movement beyond the tolerance.
+        // After crossing it, even a return to the origin stays a drag.
+        if (!panning) {
+            if (videoGesture(drag, event) !== "drag") return;
+            panning = true;
+            if (zoom > 1) element.classList.add("mg-panning");
+        }
+        if (zoom > 1)
+            position(
+                geometry(),
+                x + event.clientX - drag.clientX,
+                y + event.clientY - drag.clientY,
+                true,
+            );
+        drag = event;
+    }
+    element.onpointermove = move;
+    element.onpointerup = (event) => {
+        if (drag?.pointerId !== event.pointerId) return;
+        if (video) move(event);
+        const click =
+            video &&
+            !panning &&
+            !modified(event) &&
+            event.button === 0 &&
+            videoGesture(drag, event) === "click";
+        endDrag();
+        if (!click) return;
+        const size = geometry();
+        if (
+            point(event, size) &&
+            !nativeControls(event, size.box) &&
+            document.elementFromPoint(event.clientX, event.clientY) === element
+        )
+            togglePlayback(element);
+    };
+    element.onpointercancel = element.onlostpointercapture = endDrag;
+    const resize = new ResizeObserver(layout);
+    resize.observe(frame);
+    return {
+        cancelGesture: endDrag,
+        suspend() {
+            suspended = true;
+            element.hidden = true;
+            endDrag();
+            updatePlayback();
+        },
+        resume() {
+            suspended = false;
+            element.hidden = false;
+            layout();
+            updatePlayback();
+        },
+        reset() {
+            zoom = 1;
+            centerX = centerY = 0.5;
+            updatePlayback();
+            layout();
+        },
+        dispose() {
+            endDrag();
+            removePlayback?.();
+            resize.disconnect();
+            element.removeEventListener("click", suppressPictureClick, true);
+            element.removeEventListener("wheel", wheel);
+            element.onpointerdown =
+                element.onpointermove =
+                element.onpointerup =
+                element.onpointercancel =
+                element.onlostpointercapture =
+                    null;
+        },
+    };
+}
+
 export function edit(
     root,
     {
@@ -443,30 +683,44 @@ export function edit(
         const resolution = document.createElement("small");
         resolution.className = "mg-resolution";
         panel.querySelector("strong").append(resolution);
+        let inspection;
+        function stopInspection() {
+            inspection?.dispose();
+            inspection = undefined;
+        }
+        panel.addEventListener("close", stopInspection);
         function showResolution({ target }) {
+            if (!panel.open || target.parentElement !== container) return;
             const width = target.videoWidth || target.naturalWidth;
             const height = target.videoHeight || target.naturalHeight;
-            if (width && height)
-                resolution.textContent = `Original · ${width} × ${height}`;
+            if (!width || !height) return;
+            resolution.textContent = `Original · ${width} × ${height}`;
+            if (inspection) inspection.resume();
+            else inspection = mediaInspection(container, target);
         }
         container.addEventListener("load", showResolution, true);
         container.addEventListener("loadedmetadata", showResolution, true);
         container.addEventListener(
             "error",
             () => {
+                // The loader can renew the same video after its first error.
+                inspection?.suspend();
                 resolution.textContent = "";
             },
             true,
         );
-        const release = media(container, item, true);
+        const release = media(container, item, true, stopInspection);
         panel.addEventListener("close", release);
         const expand = stage.querySelector(".mg-expand");
         const menu = mediaMenu(
             item.cloudTrashed,
             async (degrees) => {
+                inspection?.cancelGesture();
                 const rotation = ((item.rotation || 0) + degrees) % 360;
-                if (await apply([{ item, patch: { rotation } }]))
+                if (await apply([{ item, patch: { rotation } }])) {
                     container.dataset.rotation = rotation;
+                    inspection?.reset();
+                }
             },
             (cloudTrashed) =>
                 leave(async () => {
@@ -485,6 +739,7 @@ export function edit(
         const frame = stage.querySelector(".mg-frame");
         const close = panel.querySelector('.mg-bar [aria-label="Close"]');
         function expandView() {
+            inspection?.cancelGesture();
             panel.classList.toggle("mg-full", full);
             if (full) {
                 close.before(controls);
@@ -527,7 +782,7 @@ export function edit(
                     e.shiftKey ||
                     panel.querySelector("details[open]") ||
                     e.target.closest(
-                        "textarea,select,[contenteditable],summary,.mg-menu,input:not([type=checkbox])",
+                        "textarea,select,[contenteditable],summary,.mg-menu,.mg-playback,input:not([type=checkbox])",
                     )
                 )
                     return;
