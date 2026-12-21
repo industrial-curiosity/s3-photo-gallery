@@ -1,5 +1,14 @@
 import { delivery } from "./actions.mjs";
-import { get, put, range, transaction } from "./storage.mjs";
+import {
+    get,
+    put,
+    range,
+    transaction,
+    writePreviews,
+    readPhoto,
+    writePhoto,
+    trim,
+} from "./storage.mjs";
 
 export function client(endpoint, key, signal, pin) {
     return async (path, body, method = body ? "POST" : "GET") => {
@@ -46,6 +55,7 @@ export function client(endpoint, key, signal, pin) {
 export function library(config, request, signal, notice) {
     const { id, catalogId, generation, persist } = config;
     const namespace = [id, catalogId, generation, ""].join(":");
+    trim().catch(() => {});
     const records = new Map();
     let suggestions = [];
     let complete = false,
@@ -364,7 +374,24 @@ export function library(config, request, signal, notice) {
 function previews(request, namespace, signal, persist) {
     const jobs = new Map(),
         queue = new Map();
-    let bytes = 0;
+    // Share one budget scan among previews finishing together.
+    const pending = new Map();
+    let scheduled = false;
+    function storePreview(key, blob) {
+        pending.set(key, blob);
+        if (scheduled) return;
+        scheduled = true;
+        setTimeout(async () => {
+            const batch = [...pending];
+            pending.clear();
+            scheduled = false;
+            try {
+                await writePreviews(batch, signal);
+            } catch {
+                await trim(true).catch(() => {});
+            }
+        }, 250);
+    }
     function sign(item, variant) {
         return new Promise((resolve, reject) => {
             if (!queue.has(variant)) {
@@ -409,39 +436,12 @@ function previews(request, namespace, signal, persist) {
         }
         const url = await sign(item, String(size));
         if (!url) return null;
-        const response = await fetch(url, {
-            credentials: "omit",
-            cache: "no-store",
-            redirect: "error",
-            signal,
-            referrerPolicy: "no-referrer",
-        });
+        const response = await fetchMedia(url, signal);
         if (!response.ok) return null;
         const blob = await response.blob();
-        const digest = await crypto.subtle.digest(
-            "SHA-256",
-            await blob.arrayBuffer(),
-        );
-        if (
-            [...new Uint8Array(digest)]
-                .map((b) => b.toString(16).padStart(2, "0"))
-                .join("") !== entry.sha256
-        )
-            return null;
+        if (!(await matches(blob, entry.sha256))) return null;
         signal.throwIfAborted();
-        if (persist)
-            try {
-                await transaction("previews", (s) =>
-                    s.put({ blob, time: Date.now() }, key),
-                );
-                bytes += blob.size;
-                if (bytes >= 4 * 1024 * 1024) {
-                    bytes = 0;
-                    await trim();
-                }
-            } catch {
-                await trim(true).catch(() => {});
-            }
+        if (persist) storePreview(key, blob);
         return blob;
     }
     async function preview(item, size) {
@@ -457,33 +457,144 @@ function previews(request, namespace, signal, persist) {
         const blob = await jobs.get(key);
         return blob ? URL.createObjectURL(blob) : null;
     }
-    return { preview, original: (item) => sign(item, "original") };
+    const original = (item) => sign(item, "original");
+    return {
+        preview,
+        original,
+        photo: photoViewer(namespace, signal, original),
+    };
 }
 
-export async function trim(force = false) {
-    const budget = Math.min(
-        256 * 1024 * 1024,
-        (await navigator.storage.estimate()).quota / 10,
+export { trim };
+
+function fetchMedia(url, signal) {
+    return fetch(url, {
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        signal,
+        referrerPolicy: "no-referrer",
+    });
+}
+
+async function matches(blob, id) {
+    const digest = await crypto.subtle.digest(
+        "SHA-256",
+        await blob.arrayBuffer(),
     );
-    await transaction("previews", (s) => {
-        const cursor = s.openCursor(),
-            entries = [];
-        let total = 0;
-        cursor.onsuccess = () => {
-            const row = cursor.result;
-            if (row) {
-                const { blob, time } = row.value;
-                entries.push({ key: row.key, time, size: blob.size });
-                total += blob.size;
-                row.continue();
-            } else {
-                const target = force ? Math.min(total / 2, budget) : budget;
-                for (const entry of entries.sort((a, b) => a.time - b.time)) {
-                    if (total <= target) break;
-                    s.delete(entry.key);
-                    total -= entry.size;
-                }
+    return (
+        [...new Uint8Array(digest)]
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("") === id
+    );
+}
+
+const maxPhotoSize = 10 * 1024 * 1024;
+async function verifiedPhoto(response, item, signal) {
+    if (!response.ok || !response.body)
+        throw Error("Photo unavailable. Try reopening it.");
+    const reader = response.body.getReader();
+    const bytes = new Uint8Array(item.size);
+    let offset = 0;
+    const declared = response.headers.get("Content-Length");
+    if (declared !== null && Number(declared) !== item.size) {
+        await reader.cancel();
+        throw Error("Unexpected photo size. Try reopening it.");
+    }
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (offset + value.length > item.size) {
+            await reader.cancel();
+            throw Error("Photo exceeds catalog size. Try reopening it.");
+        }
+        bytes.set(value, offset);
+        offset += value.length;
+    }
+    signal.throwIfAborted();
+    const blob = new Blob([bytes], {
+        type: response.headers.get("Content-Type") || "",
+    });
+    if (offset !== item.size || !(await matches(blob, item.id)))
+        throw Error("Photo verification failed. Try reopening it.");
+    return blob;
+}
+
+async function loadPhoto(namespace, item, signal, original) {
+    const cached = await readPhoto(namespace, item.id).catch(() => null);
+    signal.throwIfAborted();
+    if (!cached?.revision) return original(item);
+    if (cached.blob) {
+        if (
+            cached.blob instanceof Blob &&
+            cached.blob.size === item.size &&
+            (await matches(cached.blob, item.id).catch(() => false))
+        )
+            return cached.blob;
+        await writePhoto(cached, null, signal).catch(() => {});
+    }
+    signal.throwIfAborted();
+    const url = await original(item);
+    signal.throwIfAborted();
+    if (!url) throw Error("Original photo link unavailable. Try reopening it.");
+    let response;
+    try {
+        response = await fetchMedia(url, signal);
+    } catch {
+        signal.throwIfAborted();
+        // A signed image can still render directly when CORS blocks fetch.
+        return url;
+    }
+    const blob = await verifiedPhoto(response, item, signal);
+    signal.throwIfAborted();
+    await writePhoto(cached, blob, signal).catch(() => {});
+    return blob;
+}
+
+function photoViewer(namespace, session, original) {
+    const jobs = new Map();
+    return async (item, viewer = session) => {
+        const signal = AbortSignal.any([session, viewer]);
+        signal.throwIfAborted();
+        if (!navigator.onLine) throw Error("Offline");
+        if (
+            item.kind !== "image" ||
+            !Number.isSafeInteger(item.size) ||
+            item.size <= 0 ||
+            item.size > maxPhotoSize ||
+            !/^[a-f0-9]{64}$/.test(item.id)
+        )
+            return original(item);
+
+        const key = item.id + ":" + item.size;
+        let job = jobs.get(key);
+        if (!job) {
+            const controller = new AbortController();
+            job = {
+                controller,
+                users: 0,
+                result: loadPhoto(namespace, item, controller.signal, original),
+            };
+            jobs.set(key, job);
+        }
+        job.users++;
+        // Each viewer owns its URL. Only the last departure cancels the transfer.
+        const release = () => {
+            if (--job.users === 0) {
+                jobs.delete(key);
+                job.controller.abort();
             }
         };
-    });
+        signal.addEventListener("abort", release, { once: true });
+        try {
+            const result = await job.result;
+            signal.throwIfAborted();
+            return result instanceof Blob
+                ? URL.createObjectURL(result)
+                : result;
+        } finally {
+            signal.removeEventListener("abort", release);
+            if (!signal.aborted) release();
+        }
+    };
 }

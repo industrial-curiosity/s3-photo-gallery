@@ -219,8 +219,60 @@ async function checkSettings(page) {
     await page.check("#autoplay-sound");
     assert.equal(await page.innerText("#sound-status"), "");
     await page.uncheck("#autoplay-sound");
-    await page.click("#settings button");
+    await page.click("#settings form button");
     await page.waitForSelector("#menu-trigger:focus");
+}
+
+async function checkPhotoCaching(page, other, originals) {
+    const showSettings = async (tab) => {
+        await tab.click("#menu-trigger");
+        await tab.click("#open-settings");
+        await tab.waitForSelector("#cache-photos:enabled");
+        assert.match(await tab.innerText("#library-title"), /Family/);
+        assert(!(await tab.isChecked("#cache-photos")));
+    };
+    await showSettings(page);
+    await showSettings(other);
+    await page.evaluate(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (value, key) {
+            if (String(key).endsWith(":photoCaching")) {
+                IDBObjectStore.prototype.put = put;
+                throw new DOMException("Storage unavailable", "QuotaExceededError");
+            }
+            return put.apply(this, arguments);
+        };
+    });
+    await page.click("#cache-photos");
+    await page.waitForSelector("#retry-photos");
+    assert(!(await page.isChecked("#cache-photos")));
+    await page.click("#retry-photos");
+    await other.waitForSelector("#cache-photos:checked");
+    await page.keyboard.press("Escape");
+    const before = originals();
+    for (const control of ['article .mg-expand', '[aria-label="Edit Sunset"]']) {
+        await page.click(control);
+        await page.waitForFunction(() => {
+            const image = document.querySelector(".mg-stage img");
+            return image?.naturalWidth && image.src.startsWith("blob:");
+        });
+        await page.click('dialog.mg-dialog [aria-label="Close"]');
+    }
+    assert.equal(originals(), before + 1);
+    const cached = () => page.evaluate(async () => {
+        const script = document.querySelector("script[type=module]").src;
+        const { transaction } = await import(new URL("storage.mjs", script));
+        const entries = await transaction("previews", (store) => store.getAll());
+        return entries.filter((entry) => entry.original).map((entry) => ({
+            type: entry.blob.type,
+            hasUrl: JSON.stringify(entry).includes("https:"),
+        }));
+    });
+    assert.deepEqual(await cached(), [{ type: "image/svg+xml", hasUrl: false }]);
+    await other.uncheck("#cache-photos");
+    await other.waitForSelector("#cache-photos:enabled:not(:checked)");
+    assert.deepEqual(await cached(), []);
+    await other.keyboard.press("Escape");
 }
 
 async function observeSearch(page) {
@@ -1546,8 +1598,33 @@ async function checkRefresh(browser) {
             document.documentElement.classList.toggle("overlay", enabled);
         }, overlay);
         for (const width of [320, 390, 476, 640, 641, 768, 1024, 1280]) {
+            const anchor = await page.evaluate(() => {
+                const top = document.querySelector(".mg-grid").getBoundingClientRect().top;
+                return [...document.querySelectorAll("article")].find(
+                    (card) => card.getBoundingClientRect().bottom > top,
+                ).querySelector("input").value;
+            });
             await page.setViewportSize({ width, height: 850 });
             await page.click("#menu-trigger");
+            const layout = await page.evaluate((id) => {
+                const grid = document.querySelector(".mg-grid");
+                const box = grid.getBoundingClientRect();
+                const card = grid.querySelector('input[value="' + id + '"]').closest("article");
+                const rect = card.getBoundingClientRect();
+                return {
+                    visible: rect.bottom > box.top && rect.top < box.bottom,
+                    columns: getComputedStyle(grid).gridTemplateColumns.split(" ").length,
+                    width: rect.width,
+                    targets: [...grid.querySelectorAll(".mg-expand, summary")].every((button) => {
+                        const target = button.getBoundingClientRect();
+                        return target.width >= 24 && target.height >= 24;
+                    }),
+                };
+            }, anchor);
+            assert(layout.visible && layout.targets, JSON.stringify(layout));
+            assert(layout.width >= 140 && layout.width <= 210, JSON.stringify(layout));
+            if (width === 320 || width === 390)
+                assert.equal(layout.columns, width === 320 ? 1 : 2);
             const bounds = await page.evaluate(() => {
                 const root = document.documentElement;
                 const grid = document.querySelector(".mg-grid");
@@ -1643,8 +1720,10 @@ async function checkNavigation(browser) {
                 controller?.abort();
                 manager?.destroy();
                 controller = new AbortController();
+                window.manyAlbums = id === "albums";
                 const key = "gallery.view." + id;
                 sessionStorage[key] ??= JSON.stringify({
+                    version: 2,
                     fixed: 20,
                     start,
                     sort: [["title", 1]],
@@ -1690,6 +1769,7 @@ async function checkNavigation(browser) {
                 };
                 manager = mount(root, {
                     ...data,
+                    photo: async () => null,
                     preview: async (item) => {
                         if (id !== "delayed" || item.id !== "000") return null;
                         return new Promise((resolve) => {
@@ -1716,7 +1796,11 @@ async function checkNavigation(browser) {
                         cloudTrashed: trash,
                         size: 10,
                         tags: [],
-                        albums: [],
+                        albums: window.manyAlbums && i === 0
+                            ? Array.from({ length: 3000 }, (_, n) => ({
+                                key: "album " + n, label: "Album " + n, copy: 0,
+                            }))
+                            : [],
                         description: "",
                         category: "",
                         rotation: 0,
@@ -1852,6 +1936,34 @@ async function checkNavigation(browser) {
     assert(!(await page.locator(".mg-selection").evaluate((el) => el.inert)));
     await publish(0, true);
     assert.equal(await page.innerText(".mg-grid"), "No matches");
+    assert.deepEqual(await page.locator("nav .mg-range").allTextContents(), [
+        "0 results", "0 results",
+    ]);
+    assert.equal(await page.locator("nav input:enabled").count(), 0);
+    await open("albums");
+    await page.evaluate(() => window.publish(83, true));
+    await page.waitForSelector("article");
+    const album = page.locator("input[name=album]");
+    await album.fill("lBuM 2999");
+    await page.getByRole("option", { name: "Album 2999" }).waitFor();
+    assert(!new URL(page.url()).searchParams.has("album"));
+    await album.press("ArrowDown");
+    assert(await album.getAttribute("aria-activedescendant"));
+    await album.press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll("article").length === 1);
+    assert.equal(new URL(page.url()).searchParams.get("album"), "album 2999");
+    await album.fill("unmatched");
+    await page.waitForSelector('.mg-album-popup :text-is("No matches")');
+    await album.press("Escape");
+    assert.equal(await album.inputValue(), "Album 2999");
+    await page.getByRole("button", { name: "Clear album" }).tap();
+    await page.waitForFunction(() => document.querySelectorAll("article").length === 20);
+    await page.getByRole("button", { name: "Last", exact: true }).first().click();
+    assert.deepEqual(await page.locator("nav .mg-range").allTextContents(), [
+        "64–83 of 83", "64–83 of 83",
+    ]);
+    await page.locator(".mg-previous").last().click();
+    await position(60);
     await open("gestures");
     await publish(80);
     const toggle = { modifiers: ["ControlOrMeta"] };
@@ -1997,6 +2109,10 @@ async function checkNavigation(browser) {
     assert(await cards.first().isChecked());
     await context.setOffline(true);
     await page.reload();
+    await page.waitForSelector("#offline[open]");
+    assert.equal(new URL(page.url()).searchParams.get("from"), day);
+    await context.setOffline(false);
+    await page.waitForSelector("#offline", { state: "hidden" });
     await setup();
     await calendar();
     await matches(["001", "002"]);
@@ -2021,7 +2137,6 @@ async function checkNavigation(browser) {
     await choose("From");
     await focusDay("2019-06-02");
     await page.keyboard.press("Escape");
-    await context.setOffline(false);
     await checkMenus(page, context);
     assert.deepEqual(errors, []);
     await context.close();
@@ -2179,14 +2294,17 @@ async function checkMenus(page, context) {
     await page.fill("dialog [name=title]", "Unsaved title");
     await page.click("dialog .mg-expand");
     await context.setOffline(true);
-    await editor.tap();
-    await download.tap();
-    await page.waitForSelector('dialog output:text("Offline")');
+    await page.waitForSelector("#offline[open]");
+    await page.keyboard.press("Escape");
+    assert(await page.isVisible("#offline"));
     assert.equal((await requests()).length, 1);
     await context.setOffline(false);
-    const retry = page.getByText("Retry download", { exact: true });
+    await page.waitForSelector("#offline", { state: "hidden" });
     await page.evaluate(() => (window.signFailure = true));
-    await retry.click();
+    await editor.tap();
+    await download.tap();
+    const retry = page.getByText("Retry download", { exact: true });
+    await retry.waitFor();
     await page.evaluate(() => {
         window.signFailure = false;
         window.invalidLink = true;
@@ -2292,6 +2410,9 @@ async function checkGallery(browser) {
     await hosted.reload();
     assert.equal(await hosted.title(), "Old Gallery");
     assert(await hosted.isHidden("#trust"));
+    const bypass = await hostedContext.newPage();
+    await assert.rejects(bypass.goto(base + "/?refresh=1"), /ERR_INTERNET_DISCONNECTED/);
+    await bypass.close();
     servedTag = previous;
     await hostedContext.setOffline(false);
     const editing = await hostedContext.newPage();
@@ -2459,7 +2580,7 @@ async function checkGallery(browser) {
             library: "personal",
         };
         const item = {
-            id: "1".repeat(64),
+            id: sha256,
             title: "Hilltop",
             name: "hill.jpg",
             kind: "image",
@@ -2471,7 +2592,7 @@ async function checkGallery(browser) {
             category: "",
             rotation: 0,
             cloudTrashed: false,
-            size: 120,
+            size: blob.length,
             thumbnails: { 320: { status: "ready", recipe: 1, sha256 } },
         };
         let libraryFailure;
@@ -2812,9 +2933,15 @@ async function checkGallery(browser) {
         await page.waitForSelector("article", { state: "hidden" });
         await page.selectOption("select[name=status]", "active");
         await page.waitForSelector("article img");
-        await page.fill("input[type=search]", "no such title");
+        await page.locator("[name=q]").pressSequentially("no such title");
         await page.waitForSelector("article", { state: "hidden" });
-        await page.fill("input[type=search]", "Sunset");
+        await page.goBack();
+        await page.waitForSelector("article img");
+        assert.equal(await page.inputValue("[name=q]"), "");
+        await page.goForward();
+        await page.waitForSelector("article", { state: "hidden" });
+        assert.equal(await page.inputValue("[name=q]"), "no such title");
+        await page.fill("[name=q]", "Sunset");
         await page.waitForSelector("article img");
         assert.equal(downloads, 1);
         await lockLibrary(page);
@@ -2838,17 +2965,34 @@ async function checkGallery(browser) {
         await page.click("#open");
         await page.waitForSelector("#status:text('Check the passphrase')");
         await context.setOffline(true);
+        await page.waitForSelector("#offline[open]");
+        assert(await page.isHidden("#gallery"));
+        await context.setOffline(false);
+        await page.waitForSelector("#offline", { state: "hidden" });
         await page.fill("#pass", "synthetic password");
         await page.click("#open");
         await page.waitForSelector("article img");
         assert.equal(downloads, 1);
         await page.locator("article input").check();
         await checkSettings(page);
+        // End the first-load throttle before Playwright takes over network state.
+        await session.detach();
+        await context.setOffline(true);
+        await page.waitForSelector("#offline[open]");
         await page.reload();
+        const offlineState = await page.evaluate(() => ({
+            offline: !navigator.onLine,
+            shell: Boolean(navigator.serviceWorker.controller),
+            paused: Boolean(document.querySelector("#offline[open]")),
+            view: location.search,
+        }));
+        assert(offlineState.offline && offlineState.shell && offlineState.paused,
+            JSON.stringify({ offlineState, errors }));
+        assert(await page.isHidden("#gallery"));
+        await context.setOffline(false);
         await page.waitForSelector("article input:checked");
         assert.equal(await page.inputValue("[name=q]"), "Sunset");
         assert.equal(downloads, 1);
-        await context.setOffline(false);
         await page.reload();
         await page.waitForSelector("article input:checked");
         await lockLibrary(page);
@@ -2922,8 +3066,14 @@ async function checkGallery(browser) {
             await page.textContent("#libraries option:checked"),
             "Family",
         );
+        await checkPhotoCaching(page, other, () => originals);
         await page.click('[aria-label="Edit Sunset"]');
         await page.fill("dialog input[name=title]", "Draft");
+        await context.setOffline(true);
+        await page.waitForSelector("#offline[open]");
+        await context.setOffline(false);
+        await page.waitForSelector("#offline", { state: "hidden" });
+        assert.equal(await page.inputValue("dialog input[name=title]"), "Draft");
         page.once("dialog", (dialog) => dialog.dismiss());
         await page.evaluate(() => {
             document.querySelector("#switch").click();
@@ -3080,12 +3230,6 @@ async function checkGallery(browser) {
                 downloads,
             });
         }
-        await session.send("Network.emulateNetworkConditions", {
-            offline: false,
-            latency: 0,
-            downloadThroughput: -1,
-            uploadThroughput: -1,
-        });
         await context.setOffline(true);
         await page.reload();
         await page.waitForSelector("#connect");
@@ -3887,7 +4031,14 @@ async function checkGallery(browser) {
         await page.waitForFunction(
             () => document.querySelectorAll("article").length === 2,
         );
-        await page.selectOption("select[name=album]", "sea");
+        const album = page.locator("input[name=album]");
+        await album.fill("eA");
+        await page.getByRole("option", { name: "Sea", exact: true }).click();
+        assert.equal(new URL(page.url()).searchParams.get("album"), "sea");
+        await page.getByRole("button", { name: "Clear album" }).click();
+        assert.equal(await album.inputValue(), "");
+        await page.goBack();
+        await page.waitForFunction(() => document.querySelector("[name=album]").value === "Sea");
         await page.click('[aria-label="Edit Trial 0"]');
         await editorAction("Rotate left");
         await page.waitForSelector('.mg-media[data-rotation="270"] img');
@@ -3920,7 +4071,18 @@ async function checkGallery(browser) {
         );
         await page.click("dialog .mg-primary");
         await page.waitForSelector("#gallery dialog", { state: "hidden" });
-        await page.selectOption("select[name=album]", "");
+        // Numbered album order puts the automatic pair at the end of the
+        // library for the overlapping duplicate-group pagination checks.
+        await page.click(".mg-tools summary");
+        const sort = page.getByLabel("Sort by", { exact: true });
+        assert.equal(await sort.inputValue(), "date");
+        await sort.selectOption("album");
+        await page.locator(".mg-sort").getByText("Descending").click();
+        await page.click(".mg-tools summary");
+        await page.getByRole("button", { name: "Clear album" }).click();
+        const cleared = new URL(page.url()).searchParams;
+        assert.equal(cleared.get("album"), null);
+        assert.equal(cleared.get("sort"), "album-asc");
         await page.selectOption("select[name=status]", "active");
         await page.waitForFunction(
             () => document.querySelectorAll("article").length > 2,
@@ -4265,8 +4427,9 @@ async function checkGallery(browser) {
                 });
                 sessionStorage.setItem(
                     "gallery.view.matrix",
-                    JSON.stringify({ fixed: 20, sort: [["date", 1]] }),
+                    JSON.stringify({ version: 2, fixed: 20, sort: [["date", 1]] }),
                 );
+                history.replaceState(null, "", "/");
                 window.reopenMatrix(false, 50000, data.preview);
             }, item);
             await page.waitForSelector('.mg-count:text("50000 matches")');

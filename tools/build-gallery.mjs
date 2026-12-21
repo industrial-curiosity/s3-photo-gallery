@@ -1,3 +1,4 @@
+import { viewParameters } from "../static-website/manager-view.mjs";
 import { build } from "esbuild";
 import {
     mkdirSync,
@@ -45,7 +46,7 @@ writeFileSync(assets + folder + "index.html", page);
 writeFileSync(release + "/index.html", page);
 const worker = readFileSync(src + "/sw.mjs", "utf8").replace(
     "__BUILD__",
-    JSON.stringify({ tag, folder, files: [...files, "index.html"] }),
+    JSON.stringify({ tag, folder, viewParameters, files: [...files, "index.html"] }),
 );
 writeFileSync(release + "/sw.js", worker);
 // Previously installed clients still discover workers via release.json.

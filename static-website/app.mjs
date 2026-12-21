@@ -1,7 +1,7 @@
 import { usage } from "./usage.mjs";
 import { mount } from "./manager.mjs";
 import { updates } from "./update.mjs";
-import { secret, clearLibrary } from "./storage.mjs";
+import { secret, clearLibrary, photoCaching, setPhotoCaching } from "./storage.mjs";
 import { client, library } from "./library.mjs";
 const el = (id) => document.getElementById(id);
 const notice = (message) => (el("status").textContent = message);
@@ -135,6 +135,41 @@ if (viewport) {
 }
 const trigger = el("menu-trigger");
 const settings = el("settings");
+const photos = el("cache-photos");
+const retryPhotos = el("retry-photos");
+let photoNamespace, preferenceRequest = 0;
+
+async function photoPreference(enabled) {
+    const namespace = photoNamespace;
+    const request = ++preferenceRequest;
+    const status = el("photo-status");
+    photos.disabled = true;
+    retryPhotos.hidden = true;
+    status.textContent = "";
+    let failed = false;
+    if (enabled !== undefined) {
+        try {
+            await setPhotoCaching(namespace, enabled);
+            channel.postMessage({ photoPreference: namespace });
+        } catch {
+            failed = true;
+        }
+    }
+    // Another tab can change the setting while the dialog is open.
+    const saved = await photoCaching(namespace).catch(() => undefined);
+    if (request !== preferenceRequest) return;
+    photos.indeterminate = saved === undefined;
+    photos.disabled = photos.indeterminate;
+    photos.checked = Boolean(saved);
+    if (photos.disabled || failed) {
+        status.textContent = photos.disabled
+            ? "Could not read photo settings. Allow site storage and retry."
+            : "Could not change photo caching. Check device storage and retry.";
+        retryPhotos.hidden = false;
+        retryPhotos.onclick = () => photoPreference(enabled);
+    }
+}
+photos.onchange = () => photoPreference(photos.checked);
 const sound = el("autoplay-sound");
 const soundKey = "gallery.autoplaySound";
 let tabSound;
@@ -174,12 +209,20 @@ document.addEventListener("keydown", (event) => {
 el("open-settings").onclick = () => {
     showMenu(false);
     trigger.focus();
+    el("library-title").textContent = "Library settings · " +
+        el("libraries").selectedOptions[0].textContent;
+    photos.checked = false;
+    photoPreference();
     sound.checked = autoplaySound();
     settings.showModal();
 };
 function leave(id) {
     showMenu(false);
     settings.close();
+    preferenceRequest++;
+    photoNamespace = undefined;
+    verifyConnection = undefined;
+    el("offline-lock").hidden = true;
     controller?.abort();
     manager?.destroy();
     manager = null;
@@ -243,6 +286,8 @@ channel.onmessage = ({ data }) => {
                 .forEach((option) => {
                     if (option.value === data.forgot) option.remove();
                 });
+    } else if (data.photoPreference && data.photoPreference === photoNamespace) {
+        if (settings.open) photoPreference();
     } else if (data.changed === active) refresh?.();
 };
 el("switch").onclick = () => {
@@ -269,12 +314,19 @@ el("forget").onclick = async () => {
     );
     clearSession(id);
     channel.postMessage({ forgot: id });
-    await clearLibrary(id);
+    try {
+        await clearLibrary(id);
+    } catch {
+        notice("Could not remove all cached data. Clear this site's data in browser settings.");
+        choices();
+        return;
+    }
     choices();
     notice("Library removed.");
 };
 el("connect").onsubmit = async (event) => {
     event.preventDefault();
+    if (!navigator.onLine) return pauseBrowsing();
     const pin = selected(),
         name = el("label").value.trim();
     const url = new URL(el("endpoint").value);
@@ -309,10 +361,7 @@ el("connect").onsubmit = async (event) => {
                 : el("key").value.trim());
         if (!key) return notice("Enter a connector key.");
         const request = client(endpoint, key, attempt.signal, pin);
-        const info =
-            !navigator.onLine && pin?.persist && pin.encrypted
-                ? pin
-                : await request("library");
+        const info = await request("library");
         const config = {
             id: pin?.id ?? crypto.randomUUID(),
             catalogId: info.catalogId,
@@ -352,6 +401,8 @@ el("connect").onsubmit = async (event) => {
 
         const pinned = client(endpoint, key, attempt.signal, config);
         const data = library(config, pinned, attempt.signal, notice);
+        photoNamespace = data.namespace;
+        verifyConnection = () => pinned("library");
         const meter = usage(
             config,
             pinned,
@@ -386,6 +437,7 @@ el("connect").onsubmit = async (event) => {
         manager = mount(el("gallery"), { ...data, save, autoplaySound });
         let pending;
         refresh = async () => {
+            if (offline.open || !navigator.onLine) return;
             meter.check();
             if (pending || manager?.busy() || attempt.signal.aborted) return;
             pending = true;
@@ -402,20 +454,11 @@ el("connect").onsubmit = async (event) => {
                             : "Indexing library · Results are partial",
                     );
                 }, meter.sync);
-                if (!attempt.signal.aborted)
-                    notice(
-                        navigator.onLine
-                            ? ""
-                            : "Offline · Showing cached items",
-                    );
+                if (!attempt.signal.aborted) notice("");
             } catch (err) {
                 if (attempt.signal.aborted) return;
                 if ([401, 403].includes(err.status) || err.identity) lock();
-                notice(
-                    navigator.onLine
-                        ? err.message
-                        : "Offline · Showing cached items",
-                );
+                if (navigator.onLine) notice(err.message);
             } finally {
                 pending = false;
             }
@@ -446,6 +489,50 @@ el("connect").onsubmit = async (event) => {
         }
     }
 };
+const offline = el("offline");
+const retryConnection = el("reconnect");
+const offlineStatus = el("offline-status");
+let verifyConnection, connectionAttempt = 0;
+offline.oncancel = (event) => event.preventDefault();
+el("offline-lock").onclick = () => {
+    if (canLeave()) lock();
+};
+function pauseBrowsing() {
+    connectionAttempt++;
+    offlineStatus.textContent = "Browsing will resume when you reconnect.";
+    retryConnection.hidden = true;
+    el("offline-lock").hidden = !active;
+    if (!offline.open) offline.showModal();
+}
+async function reconnect() {
+    if (!offline.open) return refresh?.();
+    if (!navigator.onLine) return;
+    const attempt = ++connectionAttempt;
+    retryConnection.hidden = true;
+    offlineStatus.textContent = "Checking connection…";
+    try {
+        await verifyConnection?.();
+    } catch (error) {
+        if (attempt !== connectionAttempt || !navigator.onLine) return;
+        if (active && ([401, 403].includes(error.status) || error.identity)) {
+            lock();
+            notice(error.message);
+            offline.close();
+            return;
+        }
+        if (active) {
+            offlineStatus.textContent = "Could not reconnect to this library.";
+            retryConnection.hidden = false;
+            return;
+        }
+    }
+    if (attempt !== connectionAttempt || !navigator.onLine) return;
+    offline.close();
+    if (active) refresh();
+    else if (!el("trust").hidden || el("open").disabled) return;
+    else if (readSession(tabChoice)?.open) ready();
+}
+retryConnection.onclick = reconnect;
 function ready() {
     el("trust").hidden = true;
     el("connect").hidden = false;
@@ -458,10 +545,7 @@ function ready() {
         rememberChoice(el("saved").value);
         return;
     }
-    if (!navigator.onLine && !(config.persist && config.encrypted)) {
-        notice("Reconnect to open this library.");
-        return;
-    }
+    if (!navigator.onLine) return;
     el("connect").requestSubmit();
 }
 if (
@@ -474,7 +558,9 @@ if (
         ready();
     };
 } else ready();
-addEventListener("online", () => refresh?.());
+addEventListener("offline", pauseBrowsing);
+addEventListener("online", reconnect);
+if (!navigator.onLine) pauseBrowsing();
 addEventListener("focus", () => refresh?.());
 setInterval(() => {
     if (!document.hidden) refresh?.();

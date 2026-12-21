@@ -8,13 +8,23 @@ function open() {
                 request.result.createObjectStore(name);
         };
         request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
+        request.onerror = () => {
+            db = undefined;
+            reject(request.error);
+        };
     }));
 }
 export async function transaction(name, fn) {
     const tx = (await open()).transaction(name, "readwrite");
     return new Promise((resolve, reject) => {
-        const result = fn(tx.objectStore(name));
+        let result;
+        try {
+            result = fn(Array.isArray(name) ? tx : tx.objectStore(name));
+        } catch (error) {
+            tx.abort();
+            reject(error);
+            return;
+        }
         tx.oncomplete = () => resolve(result?.result);
         tx.onabort = () =>
             reject(
@@ -27,9 +37,156 @@ export const put = (key, value) =>
     transaction("local", (s) => s.put(value, key));
 export const range = (key) => IDBKeyRange.bound(key, key + "\uffff");
 export async function clearLibrary(id) {
-    for (const table of ["media", "local", "previews"])
-        await transaction(table, (s) => s.delete(range(id + ":")));
+    const tables = ["media", "local", "previews"];
+    await transaction(tables, (tx) => {
+        for (const table of tables)
+            tx.objectStore(table).delete(range(id + ":"));
+    });
 }
+
+const consentKey = (namespace) => namespace + "photoCaching";
+const originals = (namespace) => namespace + "original:";
+const photoLifetime = 24 * 60 * 60 * 1000;
+const mediaStores = ["local", "previews"];
+
+export async function photoCaching(namespace) {
+    return Boolean(await get(consentKey(namespace)));
+}
+
+export async function setPhotoCaching(namespace, enabled) {
+    await transaction(mediaStores, (tx) => {
+        const local = tx.objectStore("local");
+        if (enabled) local.put(crypto.randomUUID(), consentKey(namespace));
+        else {
+            local.delete(consentKey(namespace));
+            tx.objectStore("previews").delete(range(originals(namespace)));
+        }
+    });
+}
+
+function expired(entry, now) {
+    return (
+        entry.original &&
+        (!Number.isFinite(entry.inserted) ||
+            entry.inserted > now ||
+            now - entry.inserted >= photoLifetime)
+    );
+}
+
+export async function readPhoto(namespace, id) {
+    const key = originals(namespace) + id;
+    let revision, blob;
+    await transaction(mediaStores, (tx) => {
+        const consent = tx.objectStore("local").get(consentKey(namespace));
+        consent.onsuccess = () => {
+            revision = consent.result;
+            if (!revision) return;
+            const store = tx.objectStore("previews");
+            const hit = store.get(key);
+            hit.onsuccess = () => {
+                const entry = hit.result;
+                if (!entry) return;
+                const time = Date.now();
+                if (!entry.original || expired(entry, time)) store.delete(key);
+                else {
+                    blob = entry.blob;
+                    store.put({ ...entry, time }, key);
+                }
+            };
+        };
+    });
+    return { revision, blob, key, namespace };
+}
+
+async function mediaBudget() {
+    try {
+        const { quota } = await navigator.storage.estimate();
+        if (Number.isFinite(quota) && quota > 0)
+            return Math.min(256 * 1024 * 1024, quota / 10);
+    } catch {
+        // The browser can deny estimates even when IndexedDB is readable.
+    }
+}
+
+function evict(store, budget, force) {
+    const keys = store.getAllKeys();
+    const values = store.getAll();
+    values.onsuccess = () => {
+        const now = Date.now();
+        const entries = [];
+        let total = 0;
+        values.result.forEach((entry, index) => {
+            const key = keys.result[index];
+            if (
+                !Number.isSafeInteger(entry?.blob?.size) ||
+                expired(entry, now)
+            ) {
+                store.delete(key);
+                return;
+            }
+            const size = entry.blob.size;
+            total += size;
+            entries.push({
+                key,
+                time: entry.time,
+                original: Boolean(entry.original),
+                size,
+            });
+        });
+        if (budget === undefined) return;
+        const target = force ? Math.min(total / 2, budget) : budget;
+        if (total <= target) return;
+        entries.sort(
+            (a, b) =>
+                Number(b.original) - Number(a.original) || a.time - b.time,
+        );
+        for (const entry of entries) {
+            if (total <= target) break;
+            store.delete(entry.key);
+            total -= entry.size;
+        }
+    };
+}
+
+export async function trim(force = false) {
+    const budget = await mediaBudget();
+    await transaction("previews", (store) => evict(store, budget, force));
+}
+
+export async function writePreviews(batch, signal) {
+    const budget = await mediaBudget();
+    if (budget === undefined || signal.aborted) return;
+    await transaction("previews", (store) => {
+        if (signal.aborted) return;
+        const time = Date.now();
+        for (const [key, blob] of batch) {
+            if (blob.size <= budget) store.put({ blob, time }, key);
+        }
+        evict(store, budget, false);
+    });
+}
+
+// Serialize with disable and Forget. A new opt-in cannot authorize an old download.
+export async function writePhoto({ namespace, key, revision }, blob, signal) {
+    const budget = await mediaBudget();
+    if (blob && (budget === undefined || blob.size > budget)) return;
+    await transaction(mediaStores, (tx) => {
+        const consent = tx.objectStore("local").get(consentKey(namespace));
+        consent.onsuccess = () => {
+            if (signal.aborted || !revision || consent.result !== revision)
+                return;
+            const store = tx.objectStore("previews");
+            if (!blob) {
+                store.delete(key);
+                return;
+            }
+            const time = Date.now();
+            store.put({ blob, time, inserted: time, original: true }, key);
+            evict(store, budget, false);
+        };
+    });
+}
+
 // Compare and replace inside one transaction so a stale tab cannot erase another edit.
 export async function saveLinks(key, version, links) {
     let saved = false;

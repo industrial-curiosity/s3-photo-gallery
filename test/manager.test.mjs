@@ -12,7 +12,12 @@ import {
     sharedLabels,
     bulkChanges,
 } from "../static-website/manager-editor.mjs";
-import { page } from "../static-website/manager.mjs";
+import {
+    initialView,
+    parseView,
+    serializeView,
+} from "../static-website/manager-view.mjs";
+import { gridLayout, page } from "../static-website/manager.mjs";
 import {
     overNativeControls,
     togglePlayback,
@@ -417,4 +422,192 @@ test("reordering moves the range start and a removed start cannot return", () =>
     assert.deepEqual([...selected], ["e", "a"]);
     selected.pick(order, "c", true, 0);
     assert.deepEqual([...selected], ["e", "a", "b", "c"]);
+});
+
+const readView = (query) => parseView(new URLSearchParams(query));
+
+test("view URLs preserve ordered sorts, literal labels and unrelated parameters", () => {
+    const view = readView({
+        status: "trash",
+        kind: "image",
+        q: "東京 & +",
+        album: "a/b?z#",
+        category: "Uncategorized",
+        tag: "Untagged",
+        from: "2024-02-29",
+        to: "2025-01-01",
+        sort: "title-asc,date-desc,size-asc",
+        limit: "50",
+        start: "81",
+        size: "large",
+    });
+    assert.deepEqual(view, {
+        status: "trash",
+        kind: "image",
+        q: "東京 & +",
+        album: "a/b?z#",
+        category: "Uncategorized",
+        tag: "Untagged",
+        from: "2024-02-29",
+        to: "2025-01-01",
+        sort: [
+            ["title", 1],
+            ["date", -1],
+            ["size", 1],
+        ],
+        fixed: 50,
+        start: 80,
+        size: "Large",
+        scroll: 0,
+    });
+    const params = serializeView(
+        { ...view, selected: ["private"], scroll: 52 },
+        "extra=a&extra=b&untagged=1&uncategorized=1&limit=20",
+    );
+    assert.deepEqual(params.getAll("extra"), ["a", "b"]);
+    assert(!params.has("selected") && !params.has("scroll"));
+    assert.deepEqual(readView(String(params)), view);
+    for (const [flag, field, other] of [
+        ["untagged", "tag", "category"],
+        ["uncategorized", "category", "tag"],
+    ]) {
+        const missing = readView(params + "&" + flag + "=1");
+        assert.equal(missing[field], null);
+        assert.equal(missing[other], view[other]);
+        const canonical = serializeView(missing, params);
+        assert(!canonical.has(field));
+        assert.deepEqual(parseView(canonical), missing);
+    }
+});
+
+test("invalid values reset independently without inheriting the tab view", () => {
+    const saved = {
+        version: 2,
+        album: "old",
+        fixed: 50,
+        start: 99,
+        scroll: 123,
+    };
+    const invalid = new URLSearchParams(
+        "kind=trash&status=image&size=big&sort=constructor-asc,unknown-desc,title-down&limit=2e1&start=-4&tag=Untagged&untagged=true&from=2025-02-29",
+    );
+    const { view, restoreSelection } = initialView(invalid, null, "A", saved);
+    assert.equal(restoreSelection, false);
+    assert.equal(String(serializeView(view)), "tag=Untagged&start=1");
+    assert.equal(view.scroll, 0);
+    for (const start of ["1.5", "9007199254740992", "20x", "0", "1e4"])
+        assert.equal(readView({ start }).start, 0);
+    const partial = readView(
+        "from=2024-04-03&to=2024-04-02&sort=size-desc,unknown-asc,size-asc,title-asc",
+    );
+    assert.deepEqual(partial.sort, [
+        ["size", -1],
+        ["title", 1],
+    ]);
+    assert.equal(partial.from, "");
+    assert.equal(partial.to, "");
+});
+
+test("bare launches migrate legacy ordering and keep selections only with matching filters", () => {
+    const saved = {
+        album: "sea",
+        sort: [["album", 1]],
+        fixed: 20,
+        start: 40,
+        scroll: 63,
+    };
+    const migrated = initialView(new URLSearchParams(), null, "A", saved);
+    assert.deepEqual(migrated.view.sort, [["date", -1]]);
+    assert.equal(migrated.view.album, "sea");
+    assert.equal(migrated.restoreSelection, false);
+    const tab = { ...saved, version: 2 };
+    const switched = initialView(
+        new URLSearchParams("album=elsewhere"),
+        { gallery: "B" },
+        "A",
+        tab,
+    );
+    assert.equal(switched.restoreSelection, true);
+    assert.equal(switched.view.scroll, 63);
+    assert.deepEqual(switched.view.sort, saved.sort);
+    assert.equal(switched.view.album, "sea");
+    const reloaded = initialView(
+        new URLSearchParams("album=sea&sort=album-asc&start=2"),
+        { gallery: "A", scroll: 5 },
+        "A",
+        tab,
+    );
+    assert.equal(reloaded.view.scroll, 5);
+    assert.equal(reloaded.view.start, 1);
+    assert.equal(reloaded.restoreSelection, true);
+});
+
+test("albums preserve UTC date order inside duplicate groups and explicit album sorting after clear", () => {
+    const items = index(
+        [
+            ["c", "z", "2025-06-01T12:00:00Z", 1],
+            ["b", "a", "2025-02-01T01:00:00+04:00", 2],
+            ["a", "a", "2025-01-31T21:00:00Z", 3],
+            ["d", "a", "2025-01-31T22:00:00Z", 4],
+            ["e", "z", undefined, 5],
+        ].map(([id, payloadHash, date, copy]) => ({
+            id,
+            payloadHash,
+            date,
+            albums: [{ key: "sea", label: "Sea", copy }],
+        })),
+    );
+    const view = readView("album=sea");
+    assert.deepEqual(search(items, view).ids, ["c", "d", "a", "b", "e"]);
+    const grouped = readView("status=duplicates&album=sea");
+    assert.deepEqual(search(items, grouped).ids, ["d", "a", "b", "c", "e"]);
+    const ordered = readView("album=sea&sort=album-asc");
+    ordered.album = "";
+    assert.deepEqual(search(items, parseView(serializeView(ordered))).ids, [
+        "c",
+        "b",
+        "a",
+        "d",
+        "e",
+    ]);
+});
+
+test("partial results temporarily clamp a deep page and retain the requested album", () => {
+    const view = readView("start=81&limit=20&album=sea");
+    const items = index(
+        Array.from({ length: 120 }, (_, id) => ({
+            id: String(id),
+            albums: [{ key: "sea", label: "Sea" }],
+        })),
+    );
+    const bounds = (count, complete) => {
+        const result = search(items.slice(0, count), view, complete);
+        assert.equal(result.album, "sea");
+        return page(result.ids.length, 160, 3, view.start, view.fixed).start;
+    };
+    assert.equal(bounds(0, false), 0);
+    assert.equal(bounds(40, false), 20);
+    assert.equal(serializeView(view).get("start"), "81");
+    assert.equal(bounds(120, true), 80);
+    assert.equal(bounds(83, true), 63);
+    assert.equal(search([], view, true).album, "");
+});
+
+test("grid tracks follow usable width, viewport interpolation and Auto caps", () => {
+    const medium = (width, viewport = 390) =>
+        gridLayout("Medium", width, viewport, 12);
+    assert.deepEqual(medium(324), { columns: 2, width: 156 });
+    assert.deepEqual(medium(291), { columns: 1, width: 210 });
+    assert.equal(medium(292, 320).columns, 2);
+    assert.equal(medium(337, 579).columns, 1);
+    assert.equal(medium(338, 579).columns, 2);
+    assert.equal(medium(384, 1280).columns, 2);
+    assert.equal(gridLayout("Large", 779, 768, 12).columns, 1);
+    assert.equal(gridLayout("Large", 572, 390, 12).columns, 2);
+    assert.equal(gridLayout("Large", 241, 320, 12).width, 241);
+    assert.equal(gridLayout("Small", 236, 390, 12).columns, 2);
+    const { columns } = medium(200000);
+    assert.equal(columns, 160);
+    assert.equal(page(321, 160, columns, 1).limit, 160);
+    assert.equal(page(321, 160, columns, 1, 100).limit, 100);
 });

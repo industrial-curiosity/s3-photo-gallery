@@ -124,9 +124,15 @@ Verify DNS, TLS, intended and denied origins and API authorization before connec
 
 ## Review and edit media
 
-Choose **All media**, **Images** or **Videos** in the toolbar. This choice works with the other filters and stays with the library in this tab. Video length appears at the bottom center of the thumbnail when available. The browser can read part of each visible video to find its length. These reads can incur transfer costs. Offline or unsupported videos may have no length label.
+Browsing requires a connection. Earlier versions could open some cached libraries offline. Now the installed gallery shows **Offline** and pauses browsing until it can check the library again. Keep the tab open to retain unfinished edits. If prompted, unlock the library or retry the connection.
 
-Use **Per page** above or below the grid to choose Auto, 20, 50 or 100 items. Auto fills complete rows based on thumbnail size. **Filters & sort** includes **Untagged** and **Uncategorized**. Choose both to find items missing both labels.
+Use **Album** to type any part of a name. Press Down or Up to highlight a result and Enter to choose it, or tap a match. Escape cancels typing. **Clear album** returns to all albums without resetting other filters. Photos and videos start in descending capture order. To use numbered album order, choose **Album + number** under **Filters & sort** and set the direction to ascending.
+
+Back and Forward restore committed filters, sorting and position. Search terms and labels appear in the address bar and may remain in browser history or site access logs. Check the address before sharing it. A link applies to the library you unlock. It grants no access.
+
+Choose **All media**, **Images** or **Videos** in the toolbar. This choice works with the other filters and stays with the library in this tab. Video length appears at the bottom center of the thumbnail when available. The browser can read part of each visible video to find its length. These reads can incur transfer costs. Unsupported videos may have no length label.
+
+Use **Per page** above or below the grid to choose Auto, 20, 50 or 100 items. Auto fills complete rows based on thumbnail size and available width. Medium thumbnails shrink on phones before dropping a column. Both pagers show the visible range and total. Jump to a position using the first item number, starting at 1. The last page can overlap the previous one. **Filters & sort** includes **Untagged** and **Uncategorized**. Choose both to find items missing both labels.
 
 While the library checks for unfinished work or receives updates, you can keep paging with the buttons or arrow keys. Unchanged previews stay visible. During sync, both pagers show the first position actually on screen. A tab saved at position 81 can temporarily show position 21 while only 40 matches are available at 20 per page. Position 81 returns as more items arrive. Paging, jumping, dragging the slider or changing the page size replaces that target immediately. New arrivals can change which items occupy those positions. **Select page** selects the displayed items.
 
@@ -142,13 +148,17 @@ Videos try to play inline with sound. If the browser blocks autoplay, press **Pl
 
 At 1×, use the browser’s video controls. Scroll over the picture away from the controls to zoom in. A fixed bar then lets you play, pause, seek, mute and adjust volume. On devices that manage volume themselves, use the device buttons. Move the pointer, tap the picture or focus a control to reveal the bar. It stays visible while paused or focused. Return to 1× for browser features such as playback speed or picture-in-picture where available.
 
-Both menus let you rotate, move to Trash or restore. Escape closes the menu and keeps your draft. If you have unsaved changes when moving an item, choose **Save**, **Discard** or **Continue editing**. A failed move leaves the editor open. If the browser cannot display the format, try **Open original**. Opening an item requests the original even if its thumbnail is missing, which can increase transfer costs.
+Both menus let you rotate, move to Trash or restore. Escape closes the menu and keeps your draft. If you have unsaved changes when moving an item, choose **Save**, **Discard** or **Continue editing**. A failed move leaves the editor open. If the browser cannot display the format, try **Open original**. Opening an item loads the original even if its thumbnail is missing. Cache misses can incur transfer charges.
 
 ### Settings and About
 
-Open **Library menu** in the header and choose **Settings**. Turn off **Autoplay videos with sound** to start future videos muted in the editor and fullscreen. The setting applies immediately across libraries on this site in this browser profile. If saving fails, it lasts in this tab until reload. Allow site storage and change the setting again to retry.
+Open **Library menu** in the header and choose **Settings**. Check the library name, then enable **Cache original photos on this device** only on a trusted device. This is off by default and independent of metadata and previews. The editor and fullscreen viewer can reuse opened photos up to 10 MiB for 24 hours from the first download. Space limits can evict them sooner. Videos, **Open original** and **Download original** always use signed links.
 
-**About** shows the installed version and works offline. **Donate** opens Industrial Curiosity in a separate tab. Press Escape or choose **Close** to return to the gallery.
+The site and other users of this browser profile can access stored bytes. Expired photos are cleaned up when the app runs. Turn the option off to remove cached originals for this library. Do this before reverting to an older release that lacks expiry checks. **Forget** removes all local data for that connection.
+
+Under **General settings**, turn off **Autoplay videos with sound** to start future videos muted in the editor and fullscreen. The setting applies immediately across libraries on this site in this browser profile. If saving fails, it lasts in this tab until reload. Allow site storage and change the setting again to retry.
+
+**About** shows the installed version. **Donate** opens Industrial Curiosity in a separate tab. Press Escape or choose **Close** to return to the gallery.
 
 ### Download an original
 
@@ -190,11 +200,11 @@ Manual links stay in this browser. With caching off, closing the library loses t
 
 ## On-device data and rotation
 
-The gallery saves each display name and API endpoint in local storage even when caching is off. Each tab remembers its own library. Reloading an open gallery resumes that library after the trust and access checks, even if another tab switched libraries. Offline resume requires caching and an encrypted remembered key. A fresh tab defaults to the last library opened in this browser. With multiple libraries, use the header menu to switch. The hosted site's trust confirmation stays in local storage until you clear site data.
+The gallery saves each display name and API endpoint in local storage even when caching is off. Each tab remembers its own library. Reloading an open gallery resumes that library after the trust and access checks, even if another tab switched libraries. A disconnected tab waits for the library check before resuming. A fresh tab defaults to the last library opened in this browser. With multiple libraries, use the header menu to switch. The hosted site's trust confirmation stays in local storage until you clear site data.
 
 By default, connector keys stay in session storage and survive reloads in this tab. Choose **Library menu** and then the active library’s **Lock** action to return to setup. Lock clears all session keys in the tab and keeps the library selected at setup across reloads. If the API rejects an unencrypted saved key, enter a replacement and choose whether to remember it again. To keep a key between sessions, select **Remember key** and enter a passphrase of at least 10 characters. The gallery saves the encrypted key and asks for the passphrase when you next need to unlock it. You can instead explicitly accept the risk of saving the key unencrypted. **Anyone using that browser profile can reopen a library with an unencrypted key, even after Lock.**
 
-Metadata and preview caches remain readable by other code on this origin. On shared devices leave **Remember key** and caching off. Offline reopening requires a remembered encrypted key and cached metadata. Writes require connectivity. Complete pending batches before using **Forget library** to remove the connection, saved key and cached data across tabs. A copied credential remains usable until revoked.
+Other code on this origin can read cached metadata, previews and original photos. On shared devices leave **Remember key** and both caching options off. Browsing and saving require connectivity. Complete pending batches before using **Forget library** to remove the connection, saved key and cached data across tabs. A copied credential remains usable until revoked.
 
 ### Key rotation
 

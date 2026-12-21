@@ -1,11 +1,7 @@
 import { dialog } from "./manager-editor.mjs";
+import { validDay } from "./manager-view.mjs";
 
 const iso = (date) => date.toISOString().slice(0, 10);
-const valid = (day) =>
-    /^\d{4}-\d\d-\d\d$/.test(day) &&
-    day >= "0001-01-01" &&
-    Number.isFinite(Date.parse(day)) &&
-    iso(new Date(day)) === day;
 
 function today() {
     const now = new Date();
@@ -32,7 +28,7 @@ export function dateFilters(container, view, change) {
         input.value = view[name] || "";
         function commit(day) {
             input.value = day;
-            const invalid = day && !valid(day);
+            const invalid = day && !validDay(day);
             input.setCustomValidity(
                 invalid ? "Use a real date in YYYY-MM-DD format." : "",
             );

@@ -295,6 +295,7 @@ body:has(#gallery:not([hidden])) #status {
 #mast #menu-actions button:is(:hover,:focus-visible) {
     background: #d8ebe3;
 }
+#offline,
 #settings {
     width: min(92vw, 26rem);
     padding: 1.25rem;
@@ -304,6 +305,7 @@ body:has(#gallery:not([hidden])) #status {
     color: inherit;
     accent-color: #125953;
 }
+#offline::backdrop,
 #settings::backdrop { background: #192f3066; }
 #settings h2 { margin-top: 0; }
 #settings section {
@@ -315,7 +317,16 @@ body:has(#gallery:not([hidden])) #status {
     margin: 1rem 0;
     padding: 1rem 0;
 }
-#settings h3 { margin: 0; }
+#settings h3 { margin: 0 0 0.4rem; overflow-wrap: anywhere; }
+#settings .preferences {
+    text-align: left;
+    justify-items: start;
+    border-top: 0;
+    padding-top: 0;
+}
+#settings .preferences p { margin: 0; font-size: 0.9rem; line-height: 1.4; }
+#cache-help { color: #526560; }
+#settings .preferences p:empty { display: none; }
 #settings strong { font: 600 21px Georgia, serif; }
 #settings section div {
     display: flex;
@@ -325,7 +336,8 @@ body:has(#gallery:not([hidden])) #status {
     color: #526560;
 }
 #settings form { text-align: right; }
-#settings :is(a,button) {
+#offline button:not([hidden]),
+#settings :is(a,button):not([hidden]) {
     display: inline-block;
     border: 0;
     padding: 10px 18px;

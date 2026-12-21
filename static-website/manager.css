@@ -71,6 +71,7 @@
 .mg-grid {
     display: grid;
     gap: 12px;
+    justify-content: center;
     align-content: start;
     height: clamp(22rem, calc(100dvh - 21rem), 82rem);
     overflow: auto;
@@ -120,8 +121,8 @@
     position: absolute;
     top: 0.35rem;
     left: 0.35rem;
-    height: 1.25rem;
-    width: 1.25rem;
+    height: 1.5rem;
+    width: 1.5rem;
     accent-color: #14635f;
 }
 .mg-grid article:has(:checked) > button:first-child {
@@ -170,7 +171,8 @@
     color: white;
     background: #102422dd;
 }
-@container (width < 9rem) {
+@container (width < 140px) {
+    .mg-grid .mg-expand.mg-icon,
     .mg-grid .mg-menu summary.mg-icon {
         width: 1.5rem;
     }
@@ -615,4 +617,52 @@
 }
 @container (width < 26rem) {
     .mg-playback span { display: none; }
+}
+
+.mg-album {
+    position: relative;
+    display: flex;
+    gap: 0.3rem;
+}
+.mg-album input {
+    flex: 1;
+    width: 12rem;
+}
+.mg-album-popup {
+    position: absolute;
+    width: 100%;
+    z-index: 3;
+    background: #fffefa;
+    border: 1px solid #cfdad4;
+    box-shadow: 0 3px 18px #1234;
+    border-radius: 0.55rem;
+}
+.mg-album-popup [role="status"] {
+    padding: 0.45rem;
+    color: #536b65;
+}
+#mg-albums {
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+#mg-albums > div {
+    position: relative;
+}
+#mg-albums [role="option"] {
+    position: absolute;
+    width: 100%;
+    padding: 0.65rem;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#mg-albums [role="option"]:hover {
+    background: #d8ebe3;
+}
+#mg-albums [aria-selected="true"] {
+    font-weight: bold;
+}
+.mg-range {
+    font-variant-numeric: tabular-nums;
 }

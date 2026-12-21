@@ -44,7 +44,7 @@ export async function updates(status, busy, notice) {
         }
         reloading = true;
         // An old versioned index must return to the stable entry.
-        if (location.pathname.startsWith("/v/")) location.replace("/");
+        if (location.pathname.startsWith("/v/")) location.replace("/" + location.search + location.hash);
         else location.reload();
     }
 

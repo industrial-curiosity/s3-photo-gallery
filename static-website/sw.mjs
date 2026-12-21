@@ -1,4 +1,4 @@
-const { tag, folder, files } = __BUILD__;
+const { tag, folder, files, viewParameters } = __BUILD__;
 const name = "gallery-shell-" + tag;
 const paths = files.map((f) => folder + f);
 self.addEventListener("install", (event) =>
@@ -30,14 +30,16 @@ self.addEventListener("activate", (event) =>
 self.addEventListener("fetch", (event) => {
     const req = event.request,
         url = new URL(req.url);
+    const entry = ["/", "/index.html"].includes(url.pathname);
+    const view = entry && req.mode === "navigate" &&
+        [...url.searchParams.keys()].every((key) => viewParameters.includes(key));
     if (
         req.method !== "GET" ||
         url.origin !== location.origin ||
-        url.search ||
+        (url.search && !view) ||
         req.headers.has("authorization")
     )
         return;
-    const entry = ["/", "/index.html"].includes(url.pathname);
     const path = entry ? folder + "index.html" : url.pathname;
     if (!paths.includes(path)) return;
     event.respondWith(

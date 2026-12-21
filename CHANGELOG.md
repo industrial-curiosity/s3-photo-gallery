@@ -1,5 +1,22 @@
 # Changelog
 
+## [Gallery browsing and photo caching] - 2026-12-21
+
+### Added
+
+- Type part of an album name to find it. Choose **Clear album** to show all albums.
+- Use Back and Forward to restore filters, sorting and paging. Search terms and labels appear in the URL and may remain in browser history and site logs.
+- In each library’s **Settings**, opt into caching opened original photos up to 10 MiB for 24 hours on this device. Original videos remain uncached.
+
+### Changed
+
+- Thumbnails shrink within limits on narrow screens. Selecting an album keeps your chosen sort, which defaults to newest capture first.
+- Browsing pauses offline until the gallery reconnects. See [reconnection and library settings](docs/operations.md#review-and-edit-media).
+
+### Fixed
+
+- Both pagers show a complete range or zero results, removing the apparent negative numbers beside the slider.
+
 ## [Film loader for originals] - 2026-12-21
 
 ### Added

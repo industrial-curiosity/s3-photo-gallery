@@ -39,6 +39,14 @@
         </header>
         <dialog id="settings" aria-labelledby="settings-title">
             <h2 id="settings-title">Settings</h2>
+            <section class="preferences" aria-labelledby="library-title">
+                <h3 id="library-title"></h3>
+                <label><input type="checkbox" id="cache-photos" disabled aria-describedby="cache-help" /> Cache original photos on this device</label>
+                <p id="cache-help">Keep opened photos up to 10 MiB for 24 hours. This site and people using this browser profile can access them. Turn off to remove saved originals. Videos are excluded.</p>
+                <p id="photo-status" role="status"></p>
+                <button id="retry-photos" type="button" hidden>Retry</button>
+            </section>
+            <h3>General settings</h3>
             <label><input type="checkbox" id="autoplay-sound" autofocus /> Autoplay videos with sound</label>
             <div id="sound-status" role="status"></div>
             <section>
@@ -51,6 +59,12 @@
                 </div>
             </section>
             <form method="dialog"><button>Close</button></form>
+        </dialog>
+        <dialog id="offline" aria-labelledby="offline-title">
+            <h2 id="offline-title">Offline</h2>
+            <p id="offline-status">Browsing will resume when you reconnect.</p>
+            <button id="reconnect" hidden>Retry</button>
+            <button id="offline-lock" hidden>Lock</button>
         </dialog>
         <div id="status" role="status"></div>
         <main id="setup">
@@ -114,6 +128,7 @@
                         ><input type="checkbox" id="cache" checked /> Cache
                         metadata and previews on this device</label
                     >
+                    <small>Original photo caching is a separate choice in library settings.</small>
                     <label class="tick"
                         ><input type="checkbox" id="remember" /> Remember key</label
                     >

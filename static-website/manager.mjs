@@ -6,17 +6,33 @@ import { icon, mediaLoader, mediaMenu } from "./manager-icons.mjs";
 import { ask, edit } from "./manager-editor.mjs";
 import { manifestLimit, undoLimit } from "./actions.mjs";
 import { Selection } from "./selection.mjs";
+import { albumFilter } from "./manager-album.mjs";
+import {
+    sizes,
+    fields,
+    pageSizes,
+    parseView,
+    initialView,
+    filters,
+    serializeView,
+} from "./manager-view.mjs";
+
 const previewSize = 320;
-const sizes = { Large: 40, Medium: 160, Small: 640 };
-const fields = {
-    date: "Capture date",
-    album: "Album + number",
-    category: "Category",
-    kind: "Media type",
-    size: "File size",
-    title: "Title",
-};
-const pageSizes = [20, 50, 100];
+export function gridLayout(size, width, viewport, gap) {
+    const scale = Math.max(0, Math.min(1, (viewport - 390) / (768 - 390)));
+    const minimum = {
+        Small: 112,
+        Medium: 140 + 46 * scale,
+        Large: 280 + 104 * scale,
+    }[size];
+    const columns = Math.max(
+        1,
+        Math.min(sizes[size], Math.floor((width + gap) / (minimum + gap))),
+    );
+    const track = (width - (columns - 1) * gap) / columns;
+    return { columns, width: size === "Medium" ? Math.min(210, track) : track };
+}
+
 export function page(count, cap, columns, start, fixed) {
     const limit = pageSizes.includes(fixed)
         ? fixed
@@ -56,6 +72,7 @@ export function mount(
         preview,
         autoplaySound = () => true,
         original,
+        photo = original,
         download,
         save,
         current,
@@ -66,12 +83,15 @@ export function mount(
 ) {
     root.classList.add("mg");
     const key = "gallery.view." + libraryId;
-    let view = {
-        status: "active",
-        sort: [["date", -1]],
-        size: "Medium",
-        start: 0,
-    };
+    const params = new URLSearchParams(location.search);
+    let initial;
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(key)) ?? {};
+        initial = initialView(params, history.state, namespace, saved);
+    } catch {
+        initial = initialView(params, history.state, namespace, {});
+    }
+    const { view, restoreSelection } = initial;
     const selection = new Selection();
     const selectionKey = "gallery.selection." + libraryId;
     let indexing = false,
@@ -81,18 +101,16 @@ export function mount(
         interrupted,
         replayToken;
     try {
-        const saved = JSON.parse(sessionStorage.getItem(key)) ?? {};
-        delete saved.selected;
-        Object.assign(view, saved);
-        selection.restore(
-            JSON.parse(sessionStorage.getItem(selectionKey)),
-            namespace,
-        );
+        if (restoreSelection)
+            selection.restore(
+                JSON.parse(sessionStorage.getItem(selectionKey)),
+                namespace,
+            );
+        else sessionStorage.removeItem(selectionKey);
     } catch {}
-    if (!pageSizes.includes(view.fixed)) view.fixed = 0;
     root.innerHTML = `<div class="mg-tools"><input type="search" placeholder="Search photos and videos" aria-label="Search" name="q">
  <select aria-label="View" name="status"><option value="active">Library</option><option value="trash">Trash</option><option value="duplicates">Duplicates</option></select>
- <select aria-label="Album" name="album"></select>
+ <div class="mg-album"></div>
  <select name="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
  <details><summary>Filters &amp; sort</summary>
  <div class="mg-filters"><select name="category" aria-label="Category"></select><select name="tag" aria-label="Tag"></select>
@@ -148,17 +166,87 @@ export function mount(
         undo.length = redo.length = 0;
         historyButtons();
     };
-    function remember() {
+    let typing = false,
+        deferredNavigation = false,
+        restoring = true,
+        scrollTimer,
+        pendingScroll;
+    function remember(pushEntry = false) {
+        clearTimeout(scrollTimer);
+        if (disposed || deferredNavigation) return;
+        if (
+            pushEntry &&
+            pendingScroll !== undefined &&
+            history.state?.gallery === namespace
+        )
+            history.replaceState(
+                { gallery: namespace, scroll: pendingScroll },
+                "",
+            );
+        pendingScroll = undefined;
         try {
             sessionStorage.setItem(
                 key,
-                JSON.stringify({
-                    ...view,
-                    scroll: grid.scrollTop,
-                }),
+                JSON.stringify({ ...view, version: 2 }),
             );
         } catch {}
+        const url = new URL(location.href);
+        url.search = serializeView(view, url.search);
+        const state = { gallery: namespace, scroll: view.scroll };
+        if (pushEntry && url.href !== location.href)
+            history.pushState(state, "", url);
+        else if (
+            url.href !== location.href ||
+            history.state?.gallery !== namespace ||
+            history.state?.scroll !== view.scroll
+        )
+            history.replaceState(state, "", url);
     }
+    remember();
+    function restoreNavigation() {
+        if (
+            !deferredNavigation ||
+            disposed ||
+            pending ||
+            recovering ||
+            interrupted ||
+            root.querySelector("dialog[open]")
+        )
+            return;
+        deferredNavigation = false;
+        if (history.state?.gallery && history.state.gallery !== namespace) {
+            remember();
+            return;
+        }
+        const next = parseView(new URLSearchParams(location.search));
+        if (String(filters(next)) !== String(filters(view))) {
+            selection.clear();
+            rememberSelection();
+        }
+        comparison = undefined;
+        Object.assign(view, next, { scroll: history.state?.scroll ?? 0 });
+        album.close();
+        for (const input of root.querySelectorAll(
+            ".mg-tools [name]:not([name=album])",
+        )) {
+            input.value = view[input.name] || "";
+            input.setCustomValidity("");
+            input.removeAttribute("aria-invalid");
+        }
+        sortControls();
+        labelControls();
+        restoring = true;
+        remember();
+        query();
+    }
+    function popstate() {
+        typing = false;
+        pendingScroll = undefined;
+        deferredNavigation = true;
+        restoreNavigation();
+    }
+    window.addEventListener("popstate", popstate);
+    root.addEventListener("close", restoreNavigation, true);
     function rememberSelection() {
         try {
             if (selection.size)
@@ -174,8 +262,10 @@ export function mount(
         }
     }
     grid.onscroll = () => {
-        view.scroll = grid.scrollTop;
-        remember();
+        if (restoring || grid.scrollTop === view.scroll) return;
+        pendingScroll = view.scroll = grid.scrollTop;
+        clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(remember, 120);
     };
     function query(reindex = false) {
         indexing = true;
@@ -192,15 +282,16 @@ export function mount(
     }
     function change(name, value) {
         view[name] = value;
-        if (name === "album" && value) {
-            view.sort = [["album", 1]];
-            sortControls();
+        if (view.from && view.to && view.from > view.to) {
+            view.from = view.to = "";
+            get("[name=from]").value = get("[name=to]").value = "";
         }
         view.start = view.scroll = grid.scrollTop = 0;
         selection.clear();
         comparison = undefined;
         rememberSelection();
-        remember();
+        remember(name !== "q" || !typing);
+        typing = name === "q";
         query();
     }
     for (const el of root.querySelectorAll("[name]")) {
@@ -213,6 +304,12 @@ export function mount(
                     : el.value,
             );
     }
+    const search = get("[name=q]");
+    search.onblur = () => (typing = false);
+    search.onkeydown = (event) => {
+        if (event.key === "Enter") typing = false;
+    };
+    const album = albumFilter(get(".mg-album"), view, change);
     const setBounds = dateFilters(get(".mg-filters"), view, change);
     function sortControls() {
         const row = get(".mg-sort");
@@ -288,6 +385,10 @@ export function mount(
             for (const tag of row.tags || []) tags.add(tag);
         }
         facets = { tags: [...tags].sort(), categories: [...categories].sort() };
+        labelControls();
+        query(true);
+    }
+    function labelControls() {
         choices(
             "category",
             "All categories",
@@ -303,7 +404,6 @@ export function mount(
             facets.tags.map((v) => [v, v === "Untagged" ? "“" + v + "”" : v]),
             "Untagged",
         );
-        query(true);
     }
     let pressed = false,
         deferredResult,
@@ -333,7 +433,7 @@ export function mount(
         }
         if (loadingLinks && view.status === "duplicates") return;
         // A worker reply can precede the scroll event for the latest movement.
-        if (cards.size) view.scroll = grid.scrollTop;
+        if (cards.size && !restoring) view.scroll = grid.scrollTop;
         displayedRecords = records;
         indexing = false;
         indexed = complete;
@@ -342,7 +442,7 @@ export function mount(
         ids = data.ids;
         labels = data.labels;
         view.album = data.album;
-        choices("album", "All albums", data.albums);
+        album.update(data.albums);
         setBounds(data.min, data.max);
         get(".mg-count").textContent =
             (complete ? "" : "Partial results · ") +
@@ -365,6 +465,7 @@ export function mount(
             selection.reconcile(result);
             rememberSelection();
         }
+        if (complete || (ids.length && !view.scroll)) restoring = false;
         draw(view.start, view.scroll, undefined, true);
     }
     worker.onerror = () => {
@@ -381,6 +482,7 @@ export function mount(
         image.alt = item.title || item.name;
         image.controls = true;
         const video = image.tagName === "VIDEO";
+        const controller = large && !video ? new AbortController() : null;
         if (video) {
             image.muted = !autoplaySound();
             image.playsInline = true;
@@ -426,11 +528,17 @@ export function mount(
             observer?.disconnect();
             if (stopped) return;
             try {
-                const source = large
-                    ? await original(item)
-                    : await preview(item, previewSize);
+                const source = controller
+                    ? await photo(item, controller.signal)
+                    : video
+                      ? await original(item)
+                      : await preview(item, previewSize);
                 if (!source) return failure();
-                if (!large) url = source;
+                if (
+                    (!large || (controller && photo !== original)) &&
+                    source.startsWith("blob:")
+                )
+                    url = source;
                 if (stopped) {
                     if (url) URL.revokeObjectURL(url);
                     return;
@@ -450,9 +558,13 @@ export function mount(
         if (large) {
             const loader = mediaLoader();
             container.replaceChildren(loader);
-            image.addEventListener(video ? "loadeddata" : "load", () => loader.remove(), {
-                once: true,
-            });
+            image.addEventListener(
+                video ? "loadeddata" : "load",
+                () => loader.remove(),
+                {
+                    once: true,
+                },
+            );
             load();
         } else {
             container.textContent = "Loading…";
@@ -466,6 +578,7 @@ export function mount(
         }
         return () => {
             stopped = true;
+            controller?.abort();
             observer?.disconnect();
             image.onerror = image.onloadedmetadata = null;
             if (video) image.pause();
@@ -796,22 +909,28 @@ export function mount(
         if (focused?.isConnected && focused !== document.activeElement)
             focused.focus({ preventScroll: true });
     }
-    function columnCount() {
-        return Math.max(
-            1,
-            Math.min(
-                sizes[view.size],
-                Math.floor(
-                    (grid.clientWidth -
-                        parseFloat(getComputedStyle(grid).paddingRight) +
-                        12) /
-                        { Large: 396, Medium: 198, Small: 124 }[view.size],
-                ),
-            ),
+    function layout() {
+        const style = getComputedStyle(grid);
+        return gridLayout(
+            view.size,
+            grid.clientWidth -
+                parseFloat(style.paddingRight) -
+                parseFloat(style.paddingLeft),
+            innerWidth,
+            parseFloat(style.columnGap),
         );
     }
+    function firstVisible() {
+        const top = grid.getBoundingClientRect().top;
+        const first = [...grid.children].findIndex(
+            (card) => card.getBoundingClientRect().bottom > top,
+        );
+        return displayed.start + Math.max(0, first);
+    }
+    let renderedLayout;
     function draw(position, scroll = 0, anchor, automatic = false) {
-        const columns = columnCount();
+        const { columns, width } = layout();
+        renderedLayout = { columns, width };
         displayed = page(
             ids.length,
             sizes[view.size],
@@ -822,8 +941,9 @@ export function mount(
         const { start, limit } = displayed;
         // A newer, complete snapshot can still be waiting for its worker reply.
         if (!automatic || resultsComplete) view.start = start;
+        // Keep the previous row geometry measurable until resize captures its anchor.
         grid.style.gridTemplateColumns =
-            "repeat(" + columns + ", minmax(0,1fr))";
+            "repeat(" + columns + ", " + width + "px)";
         reconcileCards(ids.slice(start, start + limit));
         if (anchor !== undefined) {
             const card = grid.children[anchor - start];
@@ -834,23 +954,20 @@ export function mount(
                     grid.scrollTop;
         }
         grid.scrollTop = scroll || 0;
-        view.scroll = grid.scrollTop;
+        if (!automatic) restoring = typing = false;
+        if (!restoring) view.scroll = grid.scrollTop;
         selectedControls();
         for (const update of pagers) update();
-        remember();
+        remember(!automatic);
     }
     function resizePage(field, value) {
         const { start } = displayed;
-        const top = grid.getBoundingClientRect().top;
-        const first = [...grid.children].findIndex(
-            (card) => card.getBoundingClientRect().bottom > top,
-        );
-        const anchor = start + Math.max(0, first);
+        const anchor = firstVisible();
         view[field] = value;
         const next = page(
             ids.length,
             sizes[view.size],
-            columnCount(),
+            layout().columns,
             start,
             view.fixed,
         );
@@ -920,13 +1037,14 @@ export function mount(
             draw(displayed.start + displayed.limit),
         );
         next.className = "mg-next";
-        const end = document.createTextNode("");
+        const summary = document.createElement("span");
+        summary.className = "mg-range";
         const final = button("Last", () => draw(displayed.last));
         nav.append(
             first,
             previous,
+            summary,
             number,
-            end,
             range,
             next,
             final,
@@ -937,25 +1055,43 @@ export function mount(
         number.oninput = () => (editing = true);
         number.onblur = () => {
             editing = false;
-            number.value = displayed.start + 1;
+            number.value = ids.length ? displayed.start + 1 : "";
         };
         return () => {
             const { start, last, limit } = displayed;
             first.disabled = previous.disabled = !start;
             final.disabled = next.disabled = start === last;
             range.disabled = !last;
+            number.disabled = !ids.length;
             number.max = range.max = last + 1;
-            if (!editing) number.value = start + 1;
+            if (!editing || !ids.length)
+                number.value = ids.length ? start + 1 : "";
             if (!sliding) range.value = start + 1;
-            end.data = "– " + Math.min(ids.length, start + limit);
+            summary.textContent =
+                (ids.length
+                    ? start +
+                      1 +
+                      "–" +
+                      Math.min(ids.length, start + limit) +
+                      " of " +
+                      ids.length
+                    : "0 results") +
+                (resultsComplete ? "" : " · Partial results");
             size.value = view.size;
             perPage.value = view.fixed;
         };
     }
     const pagers = [...root.querySelectorAll("nav")].map(pager);
+    for (const update of pagers) update();
     const resize = new ResizeObserver(() => {
-        if (!ids.length) return;
-        const columns = columnCount();
+        if (!ids.length || indexing) return;
+        const { columns, width } = layout();
+        if (
+            columns === renderedLayout.columns &&
+            width === renderedLayout.width
+        )
+            return;
+        const anchor = firstVisible();
         const next = page(
             ids.length,
             sizes[view.size],
@@ -963,19 +1099,14 @@ export function mount(
             view.start,
             view.fixed,
         );
-        if (
-            next.start === displayed.start &&
-            Math.min(ids.length, next.limit) === cards.size
-        ) {
-            displayed = next;
-            grid.style.gridTemplateColumns =
-                "repeat(" + columns + ", minmax(0,1fr))";
-            return;
-        }
+        const position =
+            anchor < next.start + next.limit
+                ? view.start
+                : Math.floor(anchor / next.limit) * next.limit;
         const open = grid.querySelector(".mg-menu[open]");
         const id = open?.closest("article").querySelector("input").value;
         const focus = open?.querySelector(":focus")?.title;
-        draw(view.start, grid.scrollTop, undefined, true);
+        draw(position, grid.scrollTop, anchor, true);
         if (!id) return;
         const card = grid.children[ids.indexOf(id) - displayed.start];
         const menu = card?.querySelector(".mg-menu");
@@ -992,6 +1123,7 @@ export function mount(
         forward = button("Redo", () => replay(redo, undo));
     footer.append(back, forward);
     function historyButtons() {
+        if (deferredNavigation) queueMicrotask(restoreNavigation);
         for (const el of root.querySelectorAll(
             ":scope > :is(.mg-selection,.mg-tools,.mg-grid,nav)",
         ))
@@ -1398,7 +1530,11 @@ export function mount(
             recovering ||
             Boolean(editor?.panel.open && editor.dirty()),
         destroy() {
+            clearTimeout(scrollTimer);
             disposed = true;
+            album.close();
+            window.removeEventListener("popstate", popstate);
+            root.removeEventListener("close", restoreNavigation, true);
             worker.terminate();
             channel.close();
             resize.disconnect();
