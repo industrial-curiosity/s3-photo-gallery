@@ -137,6 +137,526 @@ async function checkFullscreen(page) {
     );
 }
 
+async function checkNativeControls(page, width) {
+    const video = page.locator("dialog video");
+    const { height } = page.viewportSize();
+    const strip = () =>
+        page.screenshot({ clip: { x: 0, y: height - 48, width, height: 48 } });
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(3500);
+    const idle = await strip();
+    if (width === 390) await page.touchscreen.tap(width / 2, height / 2);
+    else await page.mouse.move(width / 2, height / 2);
+    await page.waitForTimeout(350);
+    assert(
+        !(await strip()).equals(idle),
+        "native controls revealed at " + width,
+    );
+    assert(await video.evaluate((v) => !v.paused && !v.muted && v.controls));
+    await page.waitForTimeout(3500);
+    assert((await strip()).equals(idle), "native controls hidden at " + width);
+}
+
+async function lockLibrary(page) {
+    await page.click("#menu-trigger");
+    assert.equal(
+        await page.textContent("#lock-label"),
+        (await page.inputValue("#label")) + " · Lock",
+    );
+    await page.click("#switch");
+}
+
+async function checkSettings(page) {
+    const trigger = page.locator("#menu-trigger");
+    await trigger.press("Enter");
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    await page.keyboard.press("Tab");
+    assert(await page.locator("#open-settings:focus").count());
+    await page.keyboard.press("Escape");
+    assert(await page.locator("#menu-trigger:focus").count());
+    await trigger.click();
+    await page.click("#mast strong");
+    assert(await page.isHidden("#menu-actions"));
+    const open = async () => {
+        await trigger.click();
+        await page.click("#open-settings");
+        await page.waitForSelector("#autoplay-sound:focus");
+    };
+    await open();
+    assert(await page.isChecked("#autoplay-sound"));
+    assert.equal(
+        await page.textContent("#settings small"),
+        "Version " + (await page.textContent("#mast small")),
+    );
+    assert.equal(
+        await page.getAttribute("#settings img", "src"),
+        await page.getAttribute("#mast > img", "src"),
+    );
+    const donate = page.locator("#settings a");
+    assert.equal(
+        await donate.getAttribute("href"),
+        "https://industrialcuriosity.com/p/donate",
+    );
+    assert.equal(await donate.getAttribute("rel"), "noopener noreferrer");
+    assert.equal(await donate.getAttribute("target"), "_blank");
+    await page.evaluate(() => {
+        const save = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+            if (key === "gallery.autoplaySound")
+                throw Error("storage disabled");
+            save.call(this, key, value);
+        };
+        window.restoreStorage = () => (Storage.prototype.setItem = save);
+    });
+    await page.uncheck("#autoplay-sound");
+    assert.match(await page.innerText("#sound-status"), /only in this tab/);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#menu-trigger:focus");
+    await open();
+    assert(!(await page.isChecked("#autoplay-sound")));
+    await page.evaluate(() => window.restoreStorage());
+    await page.check("#autoplay-sound");
+    assert.equal(await page.innerText("#sound-status"), "");
+    await page.uncheck("#autoplay-sound");
+    await page.click("#settings button");
+    await page.waitForSelector("#menu-trigger:focus");
+}
+
+async function observeSearch(page) {
+    await page.addInitScript(() => {
+        window.Worker = class extends Worker {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener("message", ({ data }) => {
+                    window.matchCount = data.ids.length;
+                });
+            }
+        };
+    });
+}
+
+async function checkZoomedGallery(page) {
+    const session = await page.context().newCDPSession(page);
+    await page.evaluate(() => {
+        window.scrollTo(0, 0);
+        document.querySelector("#usage").hidden = false;
+        document.querySelector("#usage button").textContent = "91.01 GB";
+    });
+    const trigger = page.locator("#menu-trigger");
+    async function checkBounds(scale, open, panned = false) {
+        // Inspect before Playwright can scroll an offscreen target into view.
+        const bounds = await page.evaluate(async () => {
+            await new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+            const view = window.visualViewport;
+            const right = view.offsetLeft + view.width;
+            const button = document.querySelector("#menu-trigger");
+            const box = button.getBoundingClientRect();
+            const panel = document.querySelector("#menu-actions");
+            const controls = document.querySelectorAll(
+                "#mast button, #menu-actions, .mg-tools > *, nav > *, .mg-grid",
+            );
+            return {
+                scale: view.scale,
+                left: view.offsetLeft,
+                gap: right - box.right,
+                open: !panel.hidden,
+                visible:
+                    box.top >= view.offsetTop &&
+                    box.bottom <= view.offsetTop + view.height &&
+                    box.width > 0 &&
+                    box.height > 0,
+                reachable: [button, ...panel.querySelectorAll("button")].every(
+                    (el) => {
+                        const rect = el.getBoundingClientRect();
+                        if (!rect.width) return panel.hidden && el !== button;
+                        const hit = document.elementFromPoint(
+                            rect.left + rect.width / 2,
+                            rect.top + rect.height / 2,
+                        );
+                        return el.contains(hit);
+                    },
+                ),
+                clipped: [...controls]
+                    .filter((el) => {
+                        const rect = el.getBoundingClientRect();
+                        return (
+                            rect.width &&
+                            (rect.left < view.offsetLeft + 6 ||
+                                rect.right > right - 6)
+                        );
+                    })
+                    .map((el) => el.id || el.tagName),
+            };
+        });
+        const detail = JSON.stringify({ ...page.viewportSize(), ...bounds });
+        assert(Math.abs(bounds.scale - scale) < 0.001, detail);
+        if (panned) assert(bounds.left > 0, detail);
+        assert(bounds.visible && bounds.gap >= 22 && bounds.gap <= 49, detail);
+        assert(bounds.reachable, detail);
+        assert.equal(bounds.open, open, detail);
+        assert.deepEqual(bounds.clipped, [], detail);
+    }
+    for (const scale of [1, 1.08, 1.5]) {
+        await session.send("Emulation.setPageScaleFactor", {
+            pageScaleFactor: scale,
+        });
+        for (const width of [768, 1280, 1440, 1600, 1920, 2560, 3440, 3840]) {
+            await page.setViewportSize({ width, height: 850 });
+            await checkBounds(scale, false);
+        }
+        await trigger.click();
+        await checkBounds(scale, true);
+        await page.setViewportSize({ width: 1600, height: 850 });
+        await checkBounds(scale, true);
+        if (scale > 1) {
+            await session.send("Input.synthesizeScrollGesture", {
+                x: 350,
+                y: 50,
+                xDistance: -90,
+                gestureSourceType: "touch",
+            });
+            await checkBounds(scale, true, true);
+        }
+        await page.keyboard.press("Escape");
+    }
+    await page.setViewportSize({ width: 390, height: 850 });
+    await session.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+    await checkBounds(2, false);
+    await trigger.press("Enter");
+    await checkBounds(2, true);
+    await page.keyboard.press("Escape");
+    await session.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+    await checkBounds(1, false);
+    await session.detach();
+}
+
+async function checkRefresh(browser) {
+    const context = await browser.newContext({
+        viewport: { width: 768, height: 850 },
+    });
+    await markTest(context);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const blob = readFileSync("static-website/icon.svg");
+    const sha256 = createHash("sha256").update(blob).digest("hex");
+    const tone = readFileSync("test/fixtures/tone.webm");
+    const rows = Array.from({ length: 100 }, (_, i) => ({
+        id: String(i).padStart(3, "0"),
+        title: "Photo " + i,
+        name: "Long".repeat(50) + ".jpg",
+        date: "2026-01-01",
+        kind: "image",
+        sequence: "1",
+        revision: "a",
+        thumbnails: { 320: { status: "ready", recipe: 1, sha256 } },
+        tags: [],
+        albums: [],
+        category: "",
+        rotation: 0,
+    }));
+    rows[21].kind = "video";
+    let releaseSnapshot,
+        fail = false;
+    const snapshot = new Promise((resolve) => (releaseSnapshot = resolve));
+    const reads = new Map();
+    let changes = [];
+    await context.route("https://refresh.invalid/**", async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        const headers = { "Access-Control-Allow-Origin": base };
+        if (path === "/tone")
+            return route.fulfill({
+                headers,
+                body: tone,
+                contentType: "video/webm",
+            });
+        if (path.startsWith("/thumb/")) {
+            const id = path.split("/").at(-1);
+            reads.set(id, (reads.get(id) ?? 0) + 1);
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            return route.fulfill({
+                headers,
+                status: fail && id === "001" ? 503 : 200,
+                body: blob,
+                contentType: "image/svg+xml",
+            });
+        }
+        const json = {
+            catalogId: "test",
+            generation: "1",
+            sequence: "1",
+            categories: [],
+            cursor: null,
+        };
+        if (path.endsWith("/media")) json.items = rows.slice(0, 40);
+        if (path.endsWith("/snapshot")) {
+            await snapshot;
+            json.items = rows;
+        }
+        if (path.endsWith("/changes")) {
+            json.items = changes;
+            json.sequence =
+                changes.at(-1)?.sequence ??
+                new URL(request.url()).searchParams.get("after");
+            changes = [];
+        }
+        if (path.endsWith("/media-urls")) {
+            const { ids, variant } = request.postDataJSON();
+            json.urls = Object.fromEntries(
+                ids.map((id) => [
+                    id,
+                    variant === "original" && id === "021"
+                        ? "https://refresh.invalid/tone"
+                        : "https://refresh.invalid/thumb/" + id,
+                ]),
+            );
+        }
+        await route.fulfill({ json, headers });
+    });
+    await observeSearch(page);
+    await page.goto(base);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await page.fill("#label", "Family".repeat(10));
+    await page.fill("#endpoint", "https://refresh.invalid");
+    await page.fill("#key", "dummy");
+    await page.click("#open");
+    await page.waitForSelector("article img");
+    await page.waitForSelector('article:has(input[value="002"]) img');
+    await page.getByLabel("Items per page").first().selectOption("20");
+    const next = page.locator(".mg-next");
+    const first = page.locator("article").first();
+    await first.locator("img").evaluate((image) => {
+        window.retained = image;
+        window.source = image.src;
+        image.parentElement.focus();
+    });
+    await page.evaluate(
+        () => (document.querySelector(".mg-grid").scrollTop = 50),
+    );
+    rows[0].title = "Updated";
+    releaseSnapshot();
+    await page.waitForSelector('[aria-label="Edit Updated"]');
+    assert.deepEqual(
+        await page.evaluate(() => ({
+            connected: window.retained.isConnected,
+            sameSource: window.source === window.retained.src,
+            focused: document.activeElement === window.retained.parentElement,
+            scroll: document.querySelector(".mg-grid").scrollTop,
+        })),
+        { connected: true, sameSource: true, focused: true, scroll: 50 },
+    );
+    assert.equal(reads.get("000"), 1);
+    const refresh = () =>
+        page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const change = (i, sequence, patch) => {
+        const media = { ...rows[i], ...patch, sequence, revision: sequence };
+        rows[i] = media;
+        changes = [{ sequence, media }];
+    };
+    fail = true;
+    change(1, "2", {
+        thumbnails: { 320: { status: "ready", recipe: 2, sha256 } },
+    });
+    await refresh();
+    await page
+        .locator("article")
+        .nth(1)
+        .getByText("Preview unavailable")
+        .waitFor();
+    fail = false;
+    change(1, "3", { title: "Moved", date: "2026-02-02", rotation: 90 });
+    await refresh();
+    await first.locator('[aria-label="Edit Moved"] img').waitFor();
+    assert.equal(reads.get("001"), 3);
+    assert(
+        await page.evaluate(() =>
+            document.querySelectorAll("article")[1].contains(window.retained),
+        ),
+    );
+    const changed = page.locator("article").nth(2);
+    const entry = rows[2].thumbnails[320];
+    for (const [sequence, preview] of [
+        ["4", { ...entry, status: "pending" }],
+        ["5", entry],
+        ["6", { ...entry, sha256: "0".repeat(64) }],
+        ["7", entry],
+    ]) {
+        change(2, sequence, { thumbnails: { 320: preview } });
+        await refresh();
+        if (preview === entry) await changed.locator("img").waitFor();
+        else await changed.getByText("Preview unavailable").waitFor();
+    }
+    assert.equal(reads.get("002"), 2);
+    await first.locator("button").first().click();
+    assert.equal(await page.inputValue("dialog input[name=title]"), "Moved");
+    await page.keyboard.press("Escape");
+    for (const [index, start] of [
+        [0, 21],
+        [1, 41],
+    ]) {
+        await next.nth(index).hover();
+        await page.mouse.down();
+        const enabled = await page.evaluate(() => {
+            window.dispatchEvent(new Event("focus"));
+            return [...document.querySelectorAll("nav")].every(
+                (nav) => !nav.inert,
+            );
+        });
+        assert(enabled);
+        await page.mouse.up();
+        await page.waitForFunction(
+            (expected) =>
+                [...document.querySelectorAll("nav input")].every(
+                    (input) => +input.value === expected,
+                ),
+            start,
+        );
+        await page.waitForLoadState("networkidle");
+    }
+    await page.focus(".mg-grid");
+    await page.evaluate(() => {
+        window.dispatchEvent(new Event("focus"));
+        document.querySelector(".mg-grid").dispatchEvent(
+            new KeyboardEvent("keydown", {
+                key: "ArrowLeft",
+                bubbles: true,
+            }),
+        );
+    });
+    assert.equal(
+        await page.getByLabel("Jump to position").last().inputValue(),
+        "21",
+    );
+    await first.locator("input").check();
+    await page.evaluate(() => {
+        const get = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (key) {
+            if (key === "gallery.autoplaySound") throw Error("read failed");
+            return get.call(this, key);
+        };
+        window.restoreRead = () => (Storage.prototype.getItem = get);
+    });
+    await page.click("#menu-trigger");
+    await page.click("#open-settings");
+    assert(await page.isChecked("#autoplay-sound"));
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+        window.restoreRead();
+        localStorage.setItem("gallery.autoplaySound", "0");
+    });
+    await checkSettings(page);
+    const donation = "https://industrialcuriosity.com/p/donate";
+    await context.route(donation, (route) =>
+        route.fulfill({ contentType: "text/html", body: "Support" }),
+    );
+    await page.click("#menu-trigger");
+    await page.click("#open-settings");
+    const popup = context.waitForEvent("page");
+    await page.click("#settings a");
+    const support = await popup;
+    await support.waitForLoadState();
+    assert.equal(support.url(), donation);
+    assert(await support.evaluate(() => !window.opener && !document.referrer));
+    await support.close();
+    assert(!(await page.isChecked("#autoplay-sound")));
+    await page.keyboard.press("Escape");
+    assert(await first.locator("input").isChecked());
+    for (const selector of [
+        '[aria-label="Edit Photo 21"]',
+        'article:has(input[value="021"]) .mg-expand',
+    ]) {
+        await page.click(selector);
+        await page.waitForFunction(() => {
+            const v = document.querySelector("dialog video");
+            return v?.muted && v.currentTime > 0 && !v.paused;
+        });
+        await page.keyboard.press("Escape");
+    }
+    await checkZoomedGallery(page);
+    await page.evaluate(() => {
+        document.querySelector("#upgrade").hidden = false;
+        const libraries = document.querySelector("#libraries");
+        libraries.hidden = false;
+        document.querySelector("#usage").hidden = false;
+        document.querySelector("#usage button").textContent = "123.45 TB";
+    });
+    // Exercise a reserved scrollbar and an overlay that covers the page edge.
+    await page.addStyleTag({
+        content: `
+        html { overflow-y: scroll; }
+        html::-webkit-scrollbar, .mg-grid::-webkit-scrollbar { width: 16px; }
+        html::-webkit-scrollbar-thumb, .mg-grid::-webkit-scrollbar-thumb { background: #666; }
+        html.overlay::-webkit-scrollbar, html.overlay .mg-grid::-webkit-scrollbar { width: 0; }
+        html.overlay body::after {
+            content: "";
+            position: fixed;
+            inset: 0 0 0 auto;
+            width: 16px;
+            background: #666;
+            z-index: 100;
+        }
+    `,
+    });
+    for (const overlay of [false, true]) {
+        await page.evaluate((enabled) => {
+            document.documentElement.classList.toggle("overlay", enabled);
+        }, overlay);
+        for (const width of [320, 390, 476, 640, 641, 768, 1024, 1280]) {
+            await page.setViewportSize({ width, height: 850 });
+            await page.click("#menu-trigger");
+            const bounds = await page.evaluate(() => {
+                const root = document.documentElement;
+                const grid = document.querySelector(".mg-grid");
+                const controls = document.querySelectorAll(
+                    "#mast button,#libraries,.mg-tools > *,.mg-selection button,nav > *,article .mg-expand,article summary",
+                );
+                const pageRight = Math.min(root.clientWidth, innerWidth - 16);
+                const gridRight = grid.getBoundingClientRect().right - 16;
+                return {
+                    scrollbar: innerWidth - root.clientWidth,
+                    pageOverflow: root.scrollWidth - root.clientWidth,
+                    gridOverflow: grid.scrollWidth - grid.clientWidth,
+                    gridScrolls: grid.scrollHeight > grid.clientHeight,
+                    gridScrollbar: grid.offsetWidth - grid.clientWidth,
+                    clipped: [...controls]
+                        .filter((el) => {
+                            const box = el.getBoundingClientRect();
+                            const right = grid.contains(el)
+                                ? gridRight
+                                : pageRight;
+                            return (
+                                box.width &&
+                                (box.left < 6 || box.right > right - 6)
+                            );
+                        })
+                        .map(
+                            (el) =>
+                                el.id ||
+                                el.getAttribute("aria-label") ||
+                                el.tagName,
+                        ),
+                };
+            });
+            assert.deepEqual(
+                bounds,
+                {
+                    scrollbar: overlay ? 0 : 16,
+                    pageOverflow: 0,
+                    gridOverflow: 0,
+                    gridScrolls: true,
+                    gridScrollbar: overlay ? 0 : 16,
+                    clipped: [],
+                },
+                "gallery gutters at " + width + " overlay=" + overlay,
+            );
+            await page.keyboard.press("Escape");
+        }
+    }
+    await context.close();
+}
+
 async function checkNavigation(browser) {
     const context = await browser.newContext({ hasTouch: true });
     await markTest(context);
@@ -144,6 +664,7 @@ async function checkNavigation(browser) {
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    await observeSearch(page);
     await page.goto(base);
     await page.waitForFunction(() => navigator.serviceWorker.controller);
     async function setup() {
@@ -193,9 +714,25 @@ async function checkNavigation(browser) {
                     controller.signal,
                     () => {},
                 );
+                window.holdRecovery = () => {
+                    window.recovery = manager
+                        .recover(
+                            () =>
+                                new Promise((resolve, reject) => {
+                                    window.rejectRecovery = () =>
+                                        reject(Error("offline"));
+                                }),
+                        )
+                        .catch((error) => error.message);
+                };
                 manager = mount(root, {
                     ...data,
-                    preview: async () => null,
+                    preview: async (item) => {
+                        if (id !== "delayed" || item.id !== "000") return null;
+                        return new Promise((resolve) => {
+                            window.finishPreview = () => resolve(window.lateUrl);
+                        });
+                    },
                     original: async () => null,
                 });
             };
@@ -258,23 +795,138 @@ async function checkNavigation(browser) {
             Array(4).fill(start + 1),
         );
     }
+    await page.evaluate(() => {
+        window.lateUrl = URL.createObjectURL(new Blob(["late"]));
+        const revoke = URL.revokeObjectURL;
+        window.retired = [];
+        URL.revokeObjectURL = (url) => {
+            window.retired.push(url);
+            revoke(url);
+        };
+    });
+    await open("delayed");
+    await publish(1, true);
+    await page.waitForFunction(() => Boolean(window.finishPreview));
     await open("sync");
+    await page.evaluate(() => window.finishPreview());
+    assert(await page.evaluate(() =>
+        window.retired.length === 1 && window.retired[0] === window.lateUrl,
+    ));
     await publish(80);
     const next = page.locator(".mg-next").first();
     await next.hover();
     await page.mouse.down();
-    await publish(81);
+    await page.evaluate(() => window.publish(81));
+    await page.waitForFunction(() => window.matchCount === 81);
+    assert.match(await page.innerText(".mg-count"), /80 matches/);
     await page.mouse.up();
     await position(20);
-    await publish(82);
+    await next.hover();
+    await page.mouse.down();
+    await page.evaluate(() => window.publish(82));
+    await page.mouse.move(1, 1);
+    await page.mouse.up();
+    await page.waitForSelector('.mg-count:text("82 matches")');
+    await position(20);
     await page.setViewportSize({ width: 900, height: 720 });
-    await page.locator(".mg-next").last().click();
+    const bottom = page.locator(".mg-next").last();
+    await bottom.hover();
+    await page.mouse.down();
+    await page.evaluate(() => window.publish(83, true));
+    await page.waitForFunction(() => window.matchCount === 83);
+    assert.match(await page.innerText(".mg-count"), /82 matches/);
+    await page.mouse.up();
     await position(40);
-    await publish(83);
+    await page.getByText("Select page", { exact: true }).click();
+    assert.deepEqual(
+        await page
+            .locator("article input:checked")
+            .evaluateAll((nodes) => nodes.map((n) => n.value)),
+        ids(40),
+    );
+    await page.getByText("Clear selection").click();
+    for (const [event, count] of [
+        ["pointercancel", 84],
+        ["blur", 85],
+    ]) {
+        await bottom.hover();
+        await page.mouse.down();
+        await page.evaluate((n) => window.publish(n), count);
+        await page.waitForFunction((n) => window.matchCount === n, count);
+        await page.evaluate(
+            (type) => window.dispatchEvent(new Event(type)),
+            event,
+        );
+        await page.waitForFunction(
+            (n) =>
+                document
+                    .querySelector(".mg-count")
+                    .textContent.includes(n + " matches"),
+            count,
+        );
+        await page.mouse.move(1, 1);
+        await page.mouse.up();
+        await position(40);
+    }
     await page.locator(".mg-previous").first().click();
     await position(20);
     await publish(120, true);
     await position(20);
+    await page.evaluate(() => window.holdRecovery());
+    assert(await page.locator(".mg-selection").evaluate((el) => el.inert));
+    await next.click();
+    await position(40);
+    await page.focus(".mg-grid");
+    await page.keyboard.press("ArrowLeft");
+    await position(20);
+    assert.equal(
+        await page.evaluate(() => {
+            window.rejectRecovery();
+            return window.recovery;
+        }),
+        "offline",
+    );
+    assert(!(await page.locator(".mg-selection").evaluate((el) => el.inert)));
+    await publish(0, true);
+    assert.equal(await page.innerText(".mg-grid"), "No matches");
+    await open("gestures");
+    await publish(80);
+    const toggle = { modifiers: ["ControlOrMeta"] };
+    for (const index of [0, 1]) {
+        const target = page
+            .locator("article")
+            .nth(1)
+            .locator("button")
+            .nth(index);
+        await target.click(toggle);
+        assert(await cards.nth(1).isChecked());
+        await target.click(toggle);
+        assert(!(await cards.nth(1).isChecked()));
+        assert.equal(await page.locator("#gallery dialog").count(), 0);
+    }
+    await cards.nth(1).press("Space");
+    await next.click();
+    await cards.nth(4).click();
+    await page.locator(".mg-previous").last().click();
+    await cards.nth(17).click({ modifiers: ["Shift"] });
+    await next.click();
+    await page
+        .locator("article")
+        .nth(6)
+        .locator("button")
+        .nth(1)
+        .click({ modifiers: ["ControlOrMeta", "Shift"] });
+    await publish(100, true);
+    const saved = await page.evaluate(() =>
+        JSON.parse(sessionStorage["gallery.selection.gestures"]),
+    );
+    assert.deepEqual(saved.ids.sort(), ["001", ...ids(17, 10)]);
+    assert.equal(saved.anchor, 0);
+    await cards.nth(6).click(toggle);
+    assert(!(await cards.nth(6).isChecked()));
+    await page.getByText("Clear selection").click();
+    await cards.nth(8).click({ modifiers: ["Shift"] });
+    assert.equal(await page.locator("article input:checked").count(), 1);
     await open("restore", 80);
     await publish(40);
     await position(20);
@@ -362,6 +1014,8 @@ async function checkNavigation(browser) {
     await matches(ids(0, 4));
     await from.fill(day);
     await from.press("Enter");
+    assert.equal(await from.inputValue(), day);
+    assert.equal(await from.getAttribute("aria-invalid"), "false");
     await matches(["001", "002"]);
     await cards.first().check();
     await choose("To");
@@ -630,7 +1284,7 @@ async function checkMenus(page, context) {
 
 let browser;
 try {
-    browser = await chromium.launch();
+    browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
     const hostedContext = await browser.newContext();
     await markTest(hostedContext);
     const hosted = await hostedContext.newPage();
@@ -815,6 +1469,7 @@ try {
     assert(await fresh.isHidden("#trust"));
     await fresh.close();
     hostedMode = false;
+    await checkRefresh(browser);
     await checkNavigation(browser);
     for (const width of [1280, 390]) {
         const context = await browser.newContext({
@@ -1201,7 +1856,7 @@ try {
         await page.fill("input[type=search]", "Sunset");
         await page.waitForSelector("article img");
         assert.equal(downloads, 1);
-        await page.click("#switch");
+        await lockLibrary(page);
         assert.equal(await page.inputValue("#label"), "Family");
         assert.equal(
             await page.evaluate(() =>
@@ -1227,6 +1882,7 @@ try {
         await page.waitForSelector("article img");
         assert.equal(downloads, 1);
         await page.locator("article input").check();
+        await checkSettings(page);
         await page.reload();
         await page.waitForSelector("article input:checked");
         assert.equal(await page.inputValue("[name=q]"), "Sunset");
@@ -1234,7 +1890,7 @@ try {
         await context.setOffline(false);
         await page.reload();
         await page.waitForSelector("article input:checked");
-        await page.click("#switch");
+        await lockLibrary(page);
         await page.selectOption("#saved", "");
         await page.reload();
         assert.equal(await page.inputValue("#saved"), "");
@@ -1245,6 +1901,10 @@ try {
         await page.uncheck("#cache");
         await page.click("#open");
         await page.waitForSelector("#libraries");
+        await page.click("#menu-trigger");
+        await page.click("#open-settings");
+        assert(!await page.isChecked("#autoplay-sound"));
+        await page.keyboard.press("Escape");
         await page.waitForSelector('#usage button:text-is("1 GB")');
         const other = await context.newPage();
         other.setDefaultTimeout(6000);
@@ -1305,6 +1965,11 @@ try {
         await page.fill("dialog input[name=title]", "Draft");
         page.once("dialog", (dialog) => dialog.dismiss());
         await page.evaluate(() => {
+            document.querySelector("#switch").click();
+        });
+        assert.equal(await page.inputValue("dialog input[name=title]"), "Draft");
+        page.once("dialog", (dialog) => dialog.dismiss());
+        await page.evaluate(() => {
             const libraries = document.querySelector("#libraries");
             libraries.selectedIndex = [...libraries.options].findIndex(
                 (option) => option.text === "Work",
@@ -1327,7 +1992,7 @@ try {
             await page.textContent("#libraries option:checked"),
             "Family",
         );
-        await page.click("#switch");
+        await lockLibrary(page);
         await page.selectOption("#saved", { label: "Work" });
         await page.fill("#key", "work-key");
         await page.check("#remember");
@@ -1343,7 +2008,7 @@ try {
             ),
             "work-key",
         );
-        await page.click("#switch");
+        await lockLibrary(page);
         await page.reload();
         await page.waitForSelector("#connect");
         assert.equal(await page.inputValue("#label"), "Work");
@@ -1401,8 +2066,12 @@ try {
             document.querySelector("#status").textContent.includes("removed"),
         );
         assert.equal(
-            await page.evaluate(() => document.documentElement.scrollWidth),
-            width,
+            await page.evaluate(() => {
+                const root = document.documentElement;
+                return root.scrollWidth - root.clientWidth;
+            }),
+            0,
+            "setup fits the space beside the scrollbar",
         );
         if (process.argv.includes("--measure") && width === 1280) {
             const cold = [],
@@ -1434,7 +2103,7 @@ try {
                         document.querySelector("article img")?.naturalWidth > 0,
                 );
                 warm.push(performance.now() - t);
-                await page.click("#switch");
+                await lockLibrary(page);
                 await page.selectOption("#saved", { label: "Benchmark" });
                 page.once("dialog", (d) => d.accept());
                 await page.click("#forget");
@@ -1603,10 +2272,12 @@ try {
         }
         // Exercise a full page boundary without downloading originals.
         const matrix = {
+            tone: [...readFileSync("test/fixtures/tone.webm")],
             seed: item,
             video: [...readFileSync("test/fixtures/65-seconds.webm")],
         };
-        await page.evaluate(async ({ seed, video }) => {
+        await page.evaluate(async ({ seed, video, tone }) => {
+            const audible = URL.createObjectURL(new Blob([new Uint8Array(tone)], {type:"video/webm"}));
             const clip = URL.createObjectURL(
                 new Blob([new Uint8Array(video)], { type: "video/webm" }),
             );
@@ -1647,7 +2318,7 @@ try {
                                 await new Promise(
                                     (resolve) => (window.signVideo = resolve),
                                 );
-                            if (!window.brokenVideo) return clip;
+                            if (!window.brokenVideo) return window.review ? audible : clip;
                             // An undecodable original followed by a failed URL renewal.
                             root.dataset.videoReads = ++videoReads;
                             if (videoReads > 1) return null;
@@ -1984,12 +2655,13 @@ try {
         );
         assert.equal(await type.inputValue(), "video");
         assert.equal(await page.evaluate(() => window.plays), 0);
+        await page.evaluate(() => (window.review = true));
         const playing = () =>
             page.waitForFunction(() => {
                 const v = document.querySelector("dialog video");
                 return (
                     v &&
-                    v.muted &&
+                    !v.muted &&
                     v.playsInline &&
                     v.controls &&
                     !v.paused &&
@@ -1998,6 +2670,11 @@ try {
             });
         await page.click('[aria-label="Edit Trial 2"]');
         await playing();
+        await page.waitForFunction(
+            () =>
+                document.querySelector("dialog video")
+                    .webkitAudioDecodedByteCount > 0,
+        );
         await page.locator("dialog video").evaluate((v) => {
             v.pause();
             v.muted = false;
@@ -2005,6 +2682,24 @@ try {
         });
         await page.click("dialog .mg-expand");
         await checkFullscreen(page);
+        await page.locator("dialog video").evaluate(async (v) => {
+            v.muted = true;
+            v.currentTime = 2;
+            const renewed = new Promise((resolve) =>
+                v.addEventListener("loadedmetadata", resolve, { once: true }),
+            );
+            v.dispatchEvent(new Event("error"));
+            await renewed;
+        });
+        await page.waitForFunction(() => {
+            const v = document.querySelector("dialog video");
+            return (
+                v.paused &&
+                v.muted &&
+                v.volume === 0.4 &&
+                Math.abs(v.currentTime - 2) < 0.1
+            );
+        });
         await page.focus("dialog video");
         await page.keyboard.down("Space");
         await page.keyboard.down("Space");
@@ -2019,43 +2714,84 @@ try {
             time: v.currentTime,
         }));
         assert.equal(playback.paused, true);
-        assert.equal(playback.muted, false);
+        assert.equal(playback.muted, true);
         assert(Math.abs(playback.volume - 0.4) < 0.00001);
         assert(playback.time > 0);
         await page.keyboard.press("Escape");
         await page.click("article .mg-expand");
         await playing();
         await checkFullscreen(page);
+        await checkNativeControls(page, width);
+        await page.setViewportSize({ width: 640, height: 320 });
+        for (const rotation of [90, 180, 270, 0]) {
+            const clear = await page
+                .locator("dialog video")
+                .evaluate((v, angle) => {
+                    v.parentElement.dataset.rotation = angle;
+                    const box = v.getBoundingClientRect();
+                    return [0.1, 0.5, 0.9].every((fraction) => {
+                        const x =
+                            angle === 90
+                                ? box.left + 22
+                                : angle === 270
+                                  ? box.right - 22
+                                  : box.left + box.width * fraction;
+                        const y =
+                            angle === 180
+                                ? box.top + 22
+                                : !angle
+                                  ? box.bottom - 22
+                                  : box.top + box.height * fraction;
+                        return document.elementFromPoint(x, y) === v;
+                    });
+                }, rotation);
+            assert(clear, "native control strip at " + rotation);
+            await checkViewerControls(page);
+        }
+        await page.setViewportSize({ width, height: 850 });
         await page
             .locator("dialog video")
             .evaluate((v) => v.dispatchEvent(new Event("error")));
         await playing();
         await page.click(".mg-full-select input");
         await page.keyboard.press("Escape");
-        await page.evaluate(() => {
-            const play = HTMLMediaElement.prototype.play;
-            window.denied = 0;
-            HTMLMediaElement.prototype.play = function () {
-                window.denied++;
-                return Promise.reject(
-                    new DOMException("Denied", "NotAllowedError"),
-                );
-            };
-            window.allowPlay = () => (HTMLMediaElement.prototype.play = play);
-        });
-        await page.click('[aria-label="Edit Trial 2"]');
-        await page.waitForFunction(() => window.denied === 1);
-        assert(
-            await page
-                .locator("dialog video")
-                .evaluate((v) => v.paused && v.controls),
-        );
-        await page.evaluate(() => {
-            window.allowPlay();
-            return document.querySelector("dialog video").play();
-        });
-        await playing();
-        await page.keyboard.press("Escape");
+        for (const opener of [
+            '[aria-label="Edit Trial 2"]',
+            "article .mg-expand",
+        ]) {
+            await page.evaluate(() => {
+                const play = HTMLMediaElement.prototype.play;
+                window.denied = 0;
+                HTMLMediaElement.prototype.play = function () {
+                    window.denied++;
+                    return Promise.reject(
+                        new DOMException("Denied", "NotAllowedError"),
+                    );
+                };
+                window.allowPlay = () =>
+                    (HTMLMediaElement.prototype.play = play);
+            });
+            await page.click(opener);
+            await page.waitForFunction(() => window.denied === 1);
+            assert(
+                await page
+                    .locator("dialog video")
+                    .evaluate((v) => v.paused && v.controls && !v.muted),
+            );
+            await page.waitForFunction(() => document.querySelector("dialog video").readyState >= 2);
+            assert.equal(await page.evaluate(() => window.denied), 1);
+            await page.evaluate(() => window.allowPlay());
+            const player = page.locator("dialog video");
+            await player.scrollIntoViewIfNeeded();
+            const box = await player.boundingBox();
+            // Chromium places native Play at the start of the bottom strip.
+            const x = box.x + 25;
+            const y = box.y + box.height - 30;
+            if (width === 390) await page.touchscreen.tap(x, y);
+            else await page.mouse.click(x, y);
+            await playing();
+            await page.keyboard.press("Escape");
+        }
         const beforeDelay = await page.evaluate(() => {
             window.delayVideo = true;
             return window.plays;

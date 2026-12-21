@@ -1,6 +1,6 @@
 .mg {
     color: #193c39;
-    padding: 0 clamp(0.6rem, 3vw, 3rem) 1rem;
+    padding: 0 var(--right) 1rem var(--left);
     font-size: 0.91rem;
 }
 .mg :is(button, input, select, textarea, summary) {
@@ -75,7 +75,8 @@
     height: clamp(22rem, calc(100dvh - 21rem), 82rem);
     overflow: auto;
     scrollbar-gutter: stable;
-    padding-right: 0.3rem;
+    /* Keep card actions clear when the grid scrollbar overlays its content. */
+    padding-right: 18px;
 }
 .mg-grid article {
     container-type: inline-size;
@@ -527,4 +528,31 @@
 .mg-days button:focus {
     outline: 3px solid #29938c;
     outline-offset: -3px;
+}
+.mg :is(.mg-tools, .mg-selection, nav, .mg-sort, .mg-filters) > :not(input,select) {
+    min-width: 0;
+    max-width: 100%;
+}
+.mg nav label {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+}
+.mg-grid article { user-select: none; }
+.mg-full .mg-media[data-rotation="90"]:has(video) ~ .mg-full-select,
+.mg-full .mg-media[data-rotation="270"]:has(video) ~ .mg-full-select {
+    bottom: 1rem;
+}
+/* Native controls rotate with the video. Keep the toolbar and arrows off that edge. */
+.mg-full .mg-media[data-rotation="180"]:has(video) {
+    top: 4rem;
+}
+.mg-full .mg-stage:has([data-rotation="90"] video) > button:first-child {
+    left: 4rem;
+}
+.mg-full .mg-stage:has([data-rotation="270"] video) > button:last-child {
+    right: 4rem;
+}
+.mg-full .mg-media:is([data-rotation="90"],[data-rotation="270"]):has(video) {
+    top: 4rem;
 }

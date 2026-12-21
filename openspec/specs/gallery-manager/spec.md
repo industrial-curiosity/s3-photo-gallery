@@ -151,7 +151,7 @@ The gallery SHALL expose All media, Images and Videos in the main toolbar and ce
 
 ### Requirement: Media actions
 
-The gallery SHALL place fullscreen at the top right and the accessible three-dot menu at the bottom right of thumbnails. The single-item editor SHALL place its menu and fullscreen toggle together at the top right of the preview in both normal and fullscreen modes. Both menus SHALL offer Rotate left, Rotate right and Trash for active items or Restore for trashed items.
+The gallery SHALL place fullscreen at the top right and the accessible three-dot menu at the bottom right of thumbnails. The single-item editor SHALL place its menu and fullscreen toggle together at the top right of the preview in both normal and fullscreen modes. Both menus SHALL offer Rotate left, Rotate right and Trash for active items or Restore for trashed items. In fullscreen each control SHALL have a contrasting outline and a separate hit target clear of the media and title overlays.
 
 #### Scenario: Using thumbnail controls
 
@@ -177,6 +177,18 @@ The gallery SHALL place fullscreen at the top right and the accessible three-dot
 
 - **WHEN** the editor submits Trash or Restore
 - **THEN** success closes the editor, updates the filtered grid and supports Undo, while failure keeps the current item open with a visible error and no false success
+
+#### Scenario: Opening actions in fullscreen
+
+- **WHEN** a viewer opens a photo or video directly in fullscreen or expands it from the editor
+- **THEN** the three-dot trigger remains visible to the left of Exit fullscreen and opens the current item's actions without leaving fullscreen
+- **AND** Download original appears only when the current library supports it
+
+#### Scenario: Resizing the viewer with the menu open
+
+- **WHEN** a user narrows or widens the fullscreen viewer with a long filename and the actions menu open
+- **THEN** Close stays in the upper-right corner with Exit fullscreen and Item actions immediately to its left
+- **AND** all three controls and the open actions remain visible and operable without horizontal scrolling or covering the filename
 
 ### Requirement: Shared and partial labels
 
@@ -238,12 +250,12 @@ The gallery SHALL keep selection independent of single-item drafts, restore vali
 
 ### Requirement: Video autoplay during review
 
-The gallery SHALL attempt muted inline playback with native controls when a video opens in the single-item edit dialog or fullscreen, including navigation to a different video. Grid cards and duration probes SHALL never autoplay.
+The gallery SHALL attempt inline playback using native controls and the saved sound setting (enabled by default) when a video opens in the single-item edit dialog or fullscreen, including navigation to a different video. Grid cards and duration probes SHALL never autoplay.
 
 #### Scenario: Opening a video
 
 - **WHEN** a user opens a playable video from a thumbnail in the edit dialog or directly in fullscreen and the browser permits playback
-- **THEN** playback starts muted without another gesture and the user can unmute, pause, resume and seek
+- **THEN** playback starts with the configured sound state without another gesture and the user can mute, unmute, pause, resume and seek
 
 #### Scenario: Changing views on the same video
 
@@ -253,7 +265,7 @@ The gallery SHALL attempt muted inline playback with native controls when a vide
 #### Scenario: Navigating or leaving during playback or loading
 
 - **WHEN** the user navigates to another item, closes the viewer, locks or switches libraries
-- **THEN** the previous video stops and cannot start late, and any newly opened video independently attempts muted autoplay in the active view
+- **THEN** the previous video stops and cannot start late, and any newly opened video independently attempts autoplay using the saved preference in the active view
 
 #### Scenario: Browser denies automatic playback
 
@@ -264,6 +276,16 @@ The gallery SHALL attempt muted inline playback with native controls when a vide
 
 - **WHEN** a signed video URL is successfully renewed for the same item
 - **THEN** the viewer restores position and sound settings, attempts to resume only previously playing media and respects a manual pause
+
+#### Scenario: Revealing fullscreen controls
+
+- **WHEN** the user moves the pointer or taps the video in fullscreen
+- **THEN** playback, timeline and sound controls appear, remain usable during interaction and hide after inactivity during playback without moving the media or obscuring selection
+
+#### Scenario: Manual playback after denial
+
+- **WHEN** audible autoplay is blocked in either view
+- **THEN** the user can start playback with sound using Play and the saved preference stays enabled
 
 ### Requirement: Keyboard and fullscreen review
 
@@ -337,6 +359,21 @@ The gallery SHALL honor each enabled page action once during partial and complet
 - **WHEN** a refresh leaves fewer complete results than the requested page needs
 - **THEN** the last valid start applies and Previous still reaches the preceding aligned page
 
+#### Scenario: Updating between press and release
+
+- **WHEN** either pager receives a press on an enabled action and a routine recovery check, partial update or completion occurs before release while the action remains valid
+- **THEN** the action stays under the pointer, runs once and both pagers and Select page reflect the destination even after another result arrives
+
+#### Scenario: Preserving visible media
+
+- **WHEN** a background update leaves visible previews unchanged but adds matches elsewhere or updates a caption
+- **THEN** loaded images stay visible without a loading flash, scroll and focus are retained and the caption and count reflect current data
+
+#### Scenario: Replacing a preview
+
+- **WHEN** one visible preview changes and its replacement fails
+- **THEN** only that preview reports failure, other cards stay usable and a later successful refresh can display the replacement
+
 ### Requirement: Date picker focus and open-ended ranges
 
 Each toolbar date picker SHALL initially focus its own selected day or, when empty, the other selected day without applying a filter. Only an explicit selection, valid typed edit or clear SHALL change an endpoint.
@@ -398,3 +435,59 @@ The fullscreen viewer SHALL use the entire browser viewport to display the curre
 
 - **WHEN** the user navigates from a loaded original to an item whose original cannot be displayed
 - **THEN** the viewer reports unavailable media, clears the previous item's dimensions and keeps navigation available
+
+### Requirement: Additive grid selection
+
+The grid SHALL support individual Ctrl or Command toggles and additive inclusive Shift ranges on thumbnails, captions and checkboxes in the current filtered and sorted result order for photos and videos.
+
+#### Scenario: Individual gestures
+
+- **WHEN** a user Ctrl-clicks or Command-clicks a card's thumbnail or caption twice
+- **THEN** the item is added and removed once each without opening the editor or affecting other selections, plain activation still opens the editor and ordinary checkboxes still toggle
+
+#### Scenario: Crossing pages in either direction
+
+- **WHEN** item 2 is selected, the user checks item 25 and Shift-clicks item 18, then Ctrl/Cmd+Shift-clicks item 27
+- **THEN** item 2 and items 18 through 27 are selected exactly once, the range start stays at 25 and the bulk action return position remains unchanged
+
+#### Scenario: Results reorder during loading
+
+- **WHEN** results reorder before Shift-click
+- **THEN** the range starts from the last individually selected item's current position and includes only matches known at activation, with later arrivals excluded
+
+#### Scenario: Starting without a valid range start
+
+- **WHEN** Shift-click occurs without a selected starting item in the displayed results, including after clear, filter or sort changes, reload or library switch
+- **THEN** it selects just the target in addition to any retained selections and establishes a new starting item
+
+#### Scenario: Range exceeds selection boundaries
+
+- **WHEN** adding a range would exceed 640 distinct manually selected items or include IDs outside a frozen all-matches set
+- **THEN** the gallery explains the existing constraint and preserves the previous selection and starting item so a smaller valid range can be retried
+
+### Requirement: Responsive gallery layout
+
+The gallery SHALL keep usable gutters on both sides and fit filters, selection actions, both pagers and all grid columns within the available width. Controls SHALL stay clear of the page and grid scrollbars independently, whether the browser reserves space for them or draws them over content.
+
+#### Scenario: Resizing with active filters and a selection
+
+- **WHEN** a user resizes the gallery through 320, 390, 476, 640, 641, 768, 1024 and 1280 CSS pixels with long filenames, active filters, selected items and a visible page scrollbar
+- **THEN** search, Filters & sort, selection actions and both pagers wrap without clipping or overlap, including the position slider, thumbnail size and Per page controls
+- **AND** the space between controls and cards stays compact and neither the page nor the grid requires horizontal scrolling
+
+#### Scenario: The visible window is narrower than the layout
+
+- **WHEN** the user zooms in, widens the window or pans horizontally while browsing
+- **THEN** the filters, both pagers and grid fit between the visible left and right edges and remain aligned with the header
+
+#### Scenario: Scrolling the grid inside a scrolling page
+
+- **WHEN** the page and grid both scroll vertically and a 16 CSS pixel scrollbar appears at each right edge, either in reserved space or as an overlay
+- **THEN** page controls end at least 6 CSS pixels before the page scrollbar and the rightmost card’s fullscreen and item actions end at least 6 CSS pixels before the grid scrollbar
+- **AND** the user can activate both card actions while the scrollbar is visible
+
+#### Scenario: Entering and leaving fullscreen from a scrolling gallery
+
+- **WHEN** a user opens a photo or video in fullscreen from a gallery with a visible page scrollbar
+- **THEN** the viewer spans the full viewport, including the width previously occupied by the scrollbar, and the background page stays still
+- **AND** leaving fullscreen restores normal gallery scrolling and clearance around the controls

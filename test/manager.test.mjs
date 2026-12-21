@@ -295,3 +295,56 @@ test("immutable manifests bound UTF-8 bytes including envelope and retain single
     assert.equal(history.length, 1);
     assert.equal(history[0].length, 1);
 });
+
+test("ranges follow the selected ID in current order without changing bulk return", () => {
+    const selected = new Selection();
+    const order = ["a", "b", "c", "d", "e"];
+    selected.pick(order, "a", false, 0);
+    selected.pick(order, "d", false, 3);
+    selected.pick(order, "c", true, 2);
+    selected.pick(["a", "c", "b", "d", "e"], "e", true, 4);
+    assert.deepEqual([...selected], ["a", "d", "c", "e"]);
+    assert.equal(selected.anchor, 0);
+    selected.toggle(["d"], false, 0);
+    selected.pick(order, "a", true, 0);
+    assert(!selected.has("b"));
+    selected.pick(["b", "d", "e"], "e", true, 0);
+    assert(!selected.has("d"));
+    const restored = new Selection();
+    restored.restore(selected.snapshot("one"), "one");
+    restored.pick(order, "a", true, 0);
+    assert.deepEqual([...restored], ["a", "c", "e"]);
+    selected.clear();
+    selected.pick(order, "a", true, 0);
+    assert.deepEqual([...selected], ["a"]);
+});
+
+test("failed ranges preserve both selection and the start for a shorter retry", () => {
+    const order = Array.from({ length: 641 }, (_, i) => String(i));
+    const selected = new Selection();
+    selected.pick(order, "0", false, 0);
+    assert.match(selected.pick(order, "640", true, 620), /640/);
+    assert.deepEqual([...selected], ["0"]);
+    selected.pick(order, "639", true, 620);
+    assert.deepEqual([...selected], order.slice(0, 640));
+    selected.capture(["0", "1", "3"], 0);
+    selected.toggle(["0", "1"], false, 0);
+    selected.pick(order, "0", false, 0);
+    assert.match(selected.pick(order, "3", true, 0), /Clear selection/);
+    assert.deepEqual(selected.ordered(), ["0", "3"]);
+    selected.pick(order, "1", true, 0);
+    assert.deepEqual(selected.ordered(), ["0", "1", "3"]);
+});
+
+test("reordering moves the range start and a removed start cannot return", () => {
+    const selected = new Selection();
+    const order = ["a", "b", "c", "d", "e"];
+    selected.pick(order, "d", false, 0);
+    selected.pick(["a", "d", "b", "c", "e"], "e", true, 0);
+    assert.deepEqual([...selected], ["d", "b", "c", "e"]);
+    selected.reconcile(new Set(["e"]));
+    selected.pick(order, "a", true, 0);
+    assert.deepEqual([...selected], ["e", "a"]);
+    selected.pick(order, "c", true, 0);
+    assert.deepEqual([...selected], ["e", "a", "b", "c"]);
+});

@@ -29,8 +29,29 @@
             <div id="usage" hidden><button aria-expanded="false" aria-describedby="usage-detail"></button><span id="usage-detail" role="tooltip" hidden></span></div>
             <span id="upgrade" role="status" hidden>Update ready. Finish your work to reload automatically.</span>
             <select id="libraries" aria-label="Switch library" hidden></select>
-            <button id="switch" hidden>Libraries</button>
+            <div id="library-menu" hidden>
+                <button id="menu-trigger" aria-label="Library menu" aria-expanded="false" aria-controls="menu-actions"><span aria-hidden="true">☰</span></button>
+                <div id="menu-actions" hidden>
+                    <button id="open-settings">Settings</button>
+                    <button id="switch"><span aria-hidden="true">🔒</span> <span id="lock-label"></span></button>
+                </div>
+            </div>
         </header>
+        <dialog id="settings" aria-labelledby="settings-title">
+            <h2 id="settings-title">Settings</h2>
+            <label><input type="checkbox" id="autoplay-sound" autofocus /> Autoplay videos with sound</label>
+            <div id="sound-status" role="status"></div>
+            <section>
+                <h3>About</h3>
+                <img src="__ROOT__icon.svg" width="72" height="72" alt="" />
+                <strong>S3 Photo Gallery</strong>
+                <small>Version __VERSION__</small>
+                <div>Support development by Industrial Curiosity
+                    <a href="https://industrialcuriosity.com/p/donate" target="_blank" rel="noopener noreferrer">Donate</a>
+                </div>
+            </section>
+            <form method="dialog"><button>Close</button></form>
+        </dialog>
         <div id="status" role="status"></div>
         <main id="setup">
             <section id="welcome">

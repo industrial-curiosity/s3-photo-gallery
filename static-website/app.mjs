@@ -44,8 +44,7 @@ function switcher() {
     el("libraries").value = active;
     el("libraries").hidden = !active || list.length < 2;
     const current = list.find((c) => c.id === active);
-    el("switch").textContent =
-        current && list.length === 1 ? current.label + " · Lock" : "Lock";
+    el("lock-label").textContent = current ? current.label + " · Lock" : "Lock";
 }
 function choices(id) {
     // Successful opens move their connector to the end, including older saves.
@@ -122,13 +121,71 @@ el("protect").onsubmit = (event) => {
     keyStatus();
     el("protection").close();
 };
+// Pinch zoom can put the layout’s right edge outside the visible window.
+const viewport = window.visualViewport;
+if (viewport) {
+    function fitGallery() {
+        const { width, offsetLeft } = viewport;
+        document.body.style.setProperty("--visible-width", width + "px");
+        document.body.style.setProperty("--visible-left", offsetLeft + "px");
+    }
+    viewport.addEventListener("resize", fitGallery);
+    viewport.addEventListener("scroll", fitGallery);
+    fitGallery();
+}
+const trigger = el("menu-trigger");
+const settings = el("settings");
+const sound = el("autoplay-sound");
+const soundKey = "gallery.autoplaySound";
+let tabSound;
+function autoplaySound() {
+    if (tabSound !== undefined) return tabSound;
+    try {
+        return localStorage.getItem(soundKey) !== "false";
+    } catch {
+        return true;
+    }
+}
+sound.onchange = () => {
+    try {
+        localStorage.setItem(soundKey, String(sound.checked));
+        tabSound = undefined;
+        el("sound-status").textContent = "";
+    } catch {
+        tabSound = sound.checked;
+        el("sound-status").textContent =
+            "Sound preference applies only in this tab. Allow site storage and change the setting again to save it.";
+    }
+};
+function showMenu(open) {
+    el("menu-actions").hidden = !open;
+    trigger.setAttribute("aria-expanded", String(open));
+}
+trigger.onclick = () => showMenu(el("menu-actions").hidden);
+document.addEventListener("click", (event) => {
+    if (!el("library-menu").contains(event.target)) showMenu(false);
+});
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !el("menu-actions").hidden) {
+        showMenu(false);
+        trigger.focus();
+    }
+});
+el("open-settings").onclick = () => {
+    showMenu(false);
+    trigger.focus();
+    sound.checked = autoplaySound();
+    settings.showModal();
+};
 function leave(id) {
+    showMenu(false);
+    settings.close();
     controller?.abort();
     manager?.destroy();
     manager = null;
     active = null;
     refresh = null;
-    el("switch").hidden = el("gallery").hidden = true;
+    el("library-menu").hidden = el("gallery").hidden = true;
     el("connect").inert = false;
     el("open").disabled = false;
     el("setup").hidden = false;
@@ -189,6 +246,8 @@ channel.onmessage = ({ data }) => {
     } else if (data.changed === active) refresh?.();
 };
 el("switch").onclick = () => {
+    showMenu(false);
+    trigger.focus();
     if (canLeave()) lock();
 };
 el("saved").onchange = () => {
@@ -288,7 +347,7 @@ el("connect").onsubmit = async (event) => {
         rememberChoice(active, true);
         el("key").value = el("pass").value = "";
         el("setup").hidden = true;
-        el("gallery").hidden = el("switch").hidden = false;
+        el("gallery").hidden = el("library-menu").hidden = false;
         switcher();
 
         const pinned = client(endpoint, key, attempt.signal, config);
@@ -324,7 +383,7 @@ el("connect").onsubmit = async (event) => {
                 }, 0);
             }
         };
-        manager = mount(el("gallery"), { ...data, save });
+        manager = mount(el("gallery"), { ...data, save, autoplaySound });
         let pending;
         refresh = async () => {
             meter.check();

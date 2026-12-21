@@ -14,6 +14,21 @@ export class Selection extends Set {
             ? [...this.frozen].filter((id) => this.has(id))
             : [...this];
     }
+    pick(order, id, extend, start) {
+        const from = extend ? order.indexOf(this.rangeStart) : -1;
+        if (from >= 0) {
+            const to = order.indexOf(id);
+            const range = order.slice(
+                Math.min(from, to),
+                Math.max(from, to) + 1,
+            );
+            return this.toggle(range, true, start);
+        }
+        const on = extend || !this.has(id);
+        const error = this.toggle([id], on, start);
+        if (!error && on) this.rangeStart = id;
+        return error;
+    }
     toggle(ids, on, start) {
         if (on) {
             if (this.frozen && ids.some((id) => !this.frozen.has(id)))
@@ -28,6 +43,7 @@ export class Selection extends Set {
             for (const id of ids) this.add(id);
         } else {
             for (const id of ids) this.delete(id);
+            if (!this.has(this.rangeStart)) this.rangeStart = undefined;
             if (!this.size) this.clear();
         }
     }
@@ -37,11 +53,12 @@ export class Selection extends Set {
             this.delete(id);
             this.frozen?.delete(id);
         }
+        if (!this.has(this.rangeStart)) this.rangeStart = undefined;
         if (!this.size) this.clear();
     }
     clear() {
         super.clear();
-        this.frozen = this.anchor = undefined;
+        this.frozen = this.anchor = this.rangeStart = undefined;
         this.token = crypto.randomUUID();
     }
     snapshot(namespace) {

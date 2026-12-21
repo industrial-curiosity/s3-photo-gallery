@@ -1,5 +1,19 @@
 # Changelog
 
+## [Gallery layout when zoomed] - 2026-12-21
+
+### Fixed
+
+- The library menu, filters, pagers and grid stay within the visible window when you pinch to zoom, pan or resize the browser. Card controls stay clear of the grid scrollbar.
+
+## [Gallery interactions and settings] - 2026-12-20
+
+### Changed
+
+- Keep paging during library checks without reloading unchanged thumbnails. The header, filters and grid share responsive margins.
+- Ctrl-click or Command-click to toggle a thumbnail. Shift-click to add a range across pages.
+- Open the library menu for Settings, About and the named Lock action. Videos start with sound when allowed. Turn sound off in Settings to start muted across libraries.
+
 ## [Fullscreen controls and gallery branding] - 2026-12-20
 
 ### Changed

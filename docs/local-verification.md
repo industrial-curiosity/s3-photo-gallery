@@ -21,6 +21,20 @@ The same run opens thumbnail, editor and fullscreen menus in Library and Trash a
 
 Run `npm run test` to verify connector rejection, pinned signing, attachment names, expiry and unchanged viewing links. Run `npm run test:stacks` to rebuild and inspect the owner bundle and check the synthesized authorizer and S3 read scope. See [rollout and rollback](operations.md#roll-out-or-reverse-download-support) before using an owner account.
 
+## Refresh, selection and Settings
+
+Run `npm run test:browser` to open the packaged client against a delayed mock library. The test compares preview nodes, sources, request counts, focus and scroll before and after a snapshot. It changes the preview recipe, status and hash separately, fails a replacement and checks recovery after reordering. The manager fixture holds each pager across a worker response, cancels presses and rejects a pending recovery. It also selects across pages in both directions. Run `npm run test` for the 640-item boundary, frozen exclusions, reordering and restored selections.
+
+The browser run checks the header, long labels, filters, active selection, both pagers and grid at 320, 390, 476, 640, 641, 768, 1024 and 1280 CSS pixels. Chromium runs with visible scrollbars. The checks measure page and card controls with a reserved 16-pixel scrollbar and a simulated overlay of the same width. It opens Settings offline, exercises failing storage, switches libraries and opens a simulated donation page without contacting the publisher.
+
+The single-library check widens Chromium from 768 to 3840 CSS pixels at 100%, 108% and 150% page scale. It measures the menu against the visual viewport before any click, checks the open menu after resizing and panning, and verifies that the trigger, Settings and Lock receive pointer hits. It repeats the narrow layout at 390 pixels and 200% scale before restoring normal zoom.
+
+### Playback checks on 20 December 2026
+
+Chromium decoded audio from `test/fixtures/tone.webm` with sound enabled and started muted after the preference changed. The browser suite compared the native control strip before and after mouse movement at 1280 pixels and an emulated tap at 390 pixels. Controls appeared and hid during idle playback. At 640 × 320 the video received pointer hits along the control strip at all four rotations. After simulated autoplay denial, clicking or tapping native Play started unmuted playback in the editor and fullscreen.
+
+For a device check, open an audio-bearing video with sound enabled, listen for audio, pause, seek and switch views. Confirm volume, mute and position survive. Move the pointer or tap to reveal controls, then let playback continue until they hide. Repeat with autoplay blocked and press Play. Check the muted preference after reload. Native timing and policy vary by browser. The automated checks cannot establish speaker output or physical phone behavior.
+
 ## Local results on 19 December 2026
 
 | Check | Observed | Design target |

@@ -6,6 +6,7 @@ import { icon, mediaMenu } from "./manager-icons.mjs";
 import { ask, edit } from "./manager-editor.mjs";
 import { manifestLimit, undoLimit } from "./actions.mjs";
 import { Selection } from "./selection.mjs";
+const previewSize = 320;
 const sizes = { Large: 40, Medium: 160, Small: 640 };
 const fields = {
     date: "Capture date",
@@ -53,6 +54,7 @@ export function mount(
         libraryId,
         duplicateKey,
         preview,
+        autoplaySound = () => true,
         original,
         download,
         save,
@@ -72,7 +74,8 @@ export function mount(
     };
     const selection = new Selection();
     const selectionKey = "gallery.selection." + libraryId;
-    let comparison,
+    let indexing = false,
+        comparison,
         indexed = false,
         recovering = false,
         interrupted,
@@ -108,6 +111,7 @@ export function mount(
         redo = [],
         categories = new Set();
     let records = new Map(),
+        displayedRecords = records,
         ids = [],
         complete = false,
         request = 0,
@@ -174,6 +178,7 @@ export function mount(
         remember();
     };
     function query(reindex = false) {
+        indexing = true;
         indexed = false;
         get(".mg-selection").inert = true;
         worker.postMessage({
@@ -191,7 +196,7 @@ export function mount(
             view.sort = [["album", 1]];
             sortControls();
         }
-        view.start = view.scroll = 0;
+        view.start = view.scroll = grid.scrollTop = 0;
         selection.clear();
         comparison = undefined;
         rememberSelection();
@@ -300,9 +305,37 @@ export function mount(
         );
         query(true);
     }
-    worker.onmessage = ({ data }) => {
+    let pressed = false,
+        deferredResult,
+        releaseTimer;
+    function finishPress() {
+        clearTimeout(releaseTimer);
+        pressed = false;
+        if (deferredResult) {
+            const result = deferredResult;
+            deferredResult = undefined;
+            accept(result);
+        }
+    }
+    function releasePress() {
+        // Click follows pointerup. Keep the original target in place through both.
+        if (pressed) releaseTimer = setTimeout(finishPress, 0);
+    }
+    window.addEventListener("pointerup", releasePress, true);
+    window.addEventListener("pointercancel", finishPress, true);
+    window.addEventListener("blur", finishPress);
+    worker.onmessage = ({ data }) => accept(data);
+    function accept(data) {
         if (data.request !== request) return;
+        if (pressed) {
+            deferredResult = data;
+            return;
+        }
         if (loadingLinks && view.status === "duplicates") return;
+        // A worker reply can precede the scroll event for the latest movement.
+        if (cards.size) view.scroll = grid.scrollTop;
+        displayedRecords = records;
+        indexing = false;
         indexed = complete;
         historyButtons();
         resultsComplete = complete;
@@ -333,11 +366,11 @@ export function mount(
             rememberSelection();
         }
         draw(view.start, view.scroll, undefined, true);
-    };
+    }
     worker.onerror = () => {
         notice.textContent = "Search unavailable. Reload to retry.";
     };
-    function media(container, item, large = false) {
+    function media(container, item, large = false, failed) {
         container.dataset.rotation = item.rotation || 0;
         let stopped = false,
             url,
@@ -349,7 +382,7 @@ export function mount(
         image.controls = true;
         const video = image.tagName === "VIDEO";
         if (video) {
-            image.muted = true;
+            image.muted = !autoplaySound();
             image.playsInline = true;
         }
         function play() {
@@ -359,10 +392,11 @@ export function mount(
                 });
         }
         const failure = () => {
-            if (!stopped)
-                container.textContent = large
-                    ? "Original unavailable"
-                    : "Preview unavailable";
+            if (stopped) return;
+            failed?.();
+            container.textContent = large
+                ? "Original unavailable"
+                : "Preview unavailable";
         };
         let renewed = false;
         image.onerror = async () => {
@@ -394,12 +428,16 @@ export function mount(
             try {
                 const source = large
                     ? await original(item)
-                    : await preview(item, 320);
+                    : await preview(item, previewSize);
                 if (!source) return failure();
                 if (!large) url = source;
                 if (stopped) {
                     if (url) URL.revokeObjectURL(url);
                     return;
+                }
+                if (!large) {
+                    const latest = displayedRecords.get(item.id);
+                    image.alt = latest.title || latest.name;
                 }
                 container.replaceChildren(image);
                 image.src = source;
@@ -430,7 +468,7 @@ export function mount(
         };
     }
     media.original = original;
-    let releases = [];
+    const cards = new Map();
     let displayed = page(0, sizes[view.size], 1, 0, view.fixed);
     let resultsComplete = false;
     if (download)
@@ -459,7 +497,7 @@ export function mount(
             return run;
         };
     function open(index, full = false) {
-        const item = records.get(ids[index]);
+        const item = displayedRecords.get(ids[index]);
         if (!item) return;
         const order = ids;
         const navigate = (direction) => {
@@ -470,7 +508,7 @@ export function mount(
                 if (next < 0) return;
                 if (
                     next < displayed.start ||
-                    next >= displayed.start + releases.length
+                    next >= displayed.start + cards.size
                 )
                     draw(next);
                 open(next, full);
@@ -493,15 +531,12 @@ export function mount(
     }
     function selectedControls() {
         const bar = get(".mg-selection");
-        const here = ids.slice(
-            displayed.start,
-            displayed.start + releases.length,
-        );
+        const here = ids.slice(displayed.start, displayed.start + cards.size);
         const all = here.length && here.every((id) => selection.has(id));
         const selectedItems = () =>
             selection
                 .ordered()
-                .map((id) => records.get(id))
+                .map((id) => displayedRecords.get(id))
                 .filter(Boolean);
         bar.replaceChildren(
             button(
@@ -516,7 +551,7 @@ export function mount(
             ),
             selection.size + " selected",
         );
-        if (indexed && ids.length > releases.length && !selection.frozen)
+        if (indexed && ids.length > cards.size && !selection.frozen)
             bar.append(
                 button("Select all matching items (" + ids.length + ")", () => {
                     selection.capture(ids, displayed.start);
@@ -623,56 +658,136 @@ export function mount(
         selectedControls();
     }
     const showLength = videoLengths(grid, original);
-    function card(item, index) {
+    function card(id) {
         const el = document.createElement("article");
-        const title = item.title || item.name;
         const box = document.createElement("input");
         box.type = "checkbox";
-        box.value = item.id;
-        box.checked = selection.has(item.id);
-        box.setAttribute("aria-label", "Select " + title);
-        box.onchange = () => {
-            toggle(item.id, box.checked);
+        box.value = id;
+        function activate(event) {
+            if (
+                event.currentTarget !== box &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey
+            ) {
+                open(ids.indexOf(id));
+                return;
+            }
+            notice.textContent =
+                selection.pick(ids, id, event.shiftKey, displayed.start) ?? "";
             syncSelection();
-        };
-        const thumb = button("", () => open(index));
-        thumb.setAttribute("aria-label", "Edit " + title);
-        const releasePreview = media(thumb, item);
-        const caption = button("", () => open(index));
-        caption.textContent = (item.kind === "video" ? "▶ " : "") + title;
-        caption.title = title;
-        const menu = mediaMenu(
-            item.cloudTrashed,
-            (degrees) =>
-                commit([
-                    {
-                        item,
-                        patch: {
-                            rotation: ((item.rotation || 0) + degrees) % 360,
-                        },
-                    },
-                ]),
-            (cloudTrashed) => commit([{ item, patch: { cloudTrashed } }]),
-            media.download?.(item.id, notice),
-        );
+        }
+        box.onclick = activate;
+        const thumb = button("", activate);
+        const caption = button("", activate);
         const expand = icon(
-            button("", () => open(index, true)),
+            button("", () => open(ids.indexOf(id), true)),
             "View fullscreen",
         );
         expand.classList.add("mg-expand");
-        el.append(thumb, box, caption, menu, expand);
-        const releaseLength = item.kind === "video" && showLength(el, item);
-        releases.push(() => {
+        el.append(thumb, box, caption, expand);
+        let item, menu, releasePreview, releaseLength, failed;
+        function update(next) {
+            const title = next.title || next.name;
+            box.checked = selection.has(id);
+            box.setAttribute("aria-label", "Select " + title);
+            thumb.setAttribute("aria-label", "Edit " + title);
+            caption.textContent = (next.kind === "video" ? "▶ " : "") + title;
+            caption.title = title;
+            if (!menu || item.cloudTrashed !== next.cloudTrashed) {
+                if (menu) {
+                    menu.open = false;
+                    menu.remove();
+                }
+                menu = mediaMenu(
+                    next.cloudTrashed,
+                    (degrees) =>
+                        commit([
+                            {
+                                item,
+                                patch: {
+                                    rotation:
+                                        ((item.rotation || 0) + degrees) % 360,
+                                },
+                            },
+                        ]),
+                    (cloudTrashed) =>
+                        commit([{ item, patch: { cloudTrashed } }]),
+                    media.download?.(id, notice),
+                );
+                expand.before(menu);
+            }
+            const previous = item?.thumbnails?.[previewSize];
+            const preview = next.thumbnails?.[previewSize];
+            if (
+                !item ||
+                failed ||
+                previous?.status !== preview?.status ||
+                previous?.recipe !== preview?.recipe ||
+                previous?.sha256 !== preview?.sha256
+            ) {
+                releasePreview?.();
+                failed = false;
+                releasePreview = media(thumb, next, false, () => {
+                    failed = true;
+                });
+            }
+            thumb.dataset.rotation = next.rotation || 0;
+            const image = thumb.querySelector("img");
+            if (image) image.alt = title;
+            if (item?.kind !== next.kind) {
+                releaseLength?.();
+                el.querySelector(".mg-duration")?.remove();
+                releaseLength =
+                    next.kind === "video" ? showLength(el, next) : undefined;
+            }
+            let group = el.querySelector("small");
+            if (labels?.has(id)) {
+                group ??= document.createElement("small");
+                group.textContent = labels.get(id);
+                el.append(group);
+            } else group?.remove();
+            item = next;
+        }
+        function release() {
             menu.open = false;
             releasePreview();
-            if (releaseLength) releaseLength();
-        });
-        if (labels?.has(item.id)) {
-            const group = document.createElement("small");
-            group.textContent = labels.get(item.id);
-            el.append(group);
+            releaseLength?.();
+            el.remove();
         }
-        return el;
+        return { el, update, release };
+    }
+    function reconcileCards(visible) {
+        const retained = new Set(visible);
+        for (const [id, entry] of cards) {
+            if (!retained.has(id)) {
+                entry.release();
+                cards.delete(id);
+            }
+        }
+        if (!visible.length) {
+            grid.textContent = resultsComplete
+                ? "No matches"
+                : "Loading library…";
+            return;
+        }
+        if (!cards.size) grid.replaceChildren();
+        const focused = grid.contains(document.activeElement)
+            ? document.activeElement
+            : null;
+        let cursor = grid.firstChild;
+        for (const id of visible) {
+            let entry = cards.get(id);
+            if (!entry) {
+                entry = card(id);
+                cards.set(id, entry);
+            }
+            entry.update(displayedRecords.get(id));
+            if (entry.el !== cursor) grid.insertBefore(entry.el, cursor);
+            cursor = entry.el.nextSibling;
+        }
+        if (focused?.isConnected && focused !== document.activeElement)
+            focused.focus({ preventScroll: true });
     }
     function columnCount() {
         return Math.max(
@@ -680,7 +795,9 @@ export function mount(
             Math.min(
                 sizes[view.size],
                 Math.floor(
-                    (grid.clientWidth + 12) /
+                    (grid.clientWidth -
+                        parseFloat(getComputedStyle(grid).paddingRight) +
+                        12) /
                         { Large: 396, Medium: 198, Small: 124 }[view.size],
                 ),
             ),
@@ -700,15 +817,7 @@ export function mount(
         if (!automatic || resultsComplete) view.start = start;
         grid.style.gridTemplateColumns =
             "repeat(" + columns + ", minmax(0,1fr))";
-        releases.forEach((fn) => fn());
-        releases = [];
-        grid.replaceChildren(
-            ...ids
-                .slice(start, start + limit)
-                .map((id, i) => card(records.get(id), start + i)),
-        );
-        if (!ids.length)
-            grid.textContent = complete ? "No matches" : "Loading library…";
+        reconcileCards(ids.slice(start, start + limit));
         if (anchor !== undefined) {
             const card = grid.children[anchor - start];
             if (card)
@@ -741,6 +850,17 @@ export function mount(
         draw(Math.floor(anchor / next.limit) * next.limit, 0, anchor);
     }
     function pager(nav) {
+        nav.onpointerdown = (event) => {
+            if (
+                event.isPrimary &&
+                event.button === 0 &&
+                event.target.closest("button:enabled")
+            ) {
+                clearTimeout(releaseTimer);
+                pressed = true;
+            }
+        };
+        nav.onclick = finishPress;
         const number = document.createElement("input");
         number.type = "number";
         number.min = 1;
@@ -827,7 +947,7 @@ export function mount(
     }
     const pagers = [...root.querySelectorAll("nav")].map(pager);
     const resize = new ResizeObserver(() => {
-        if (!ids.length || !ids.every((id) => records.has(id))) return;
+        if (!ids.length) return;
         const columns = columnCount();
         const next = page(
             ids.length,
@@ -838,7 +958,7 @@ export function mount(
         );
         if (
             next.start === displayed.start &&
-            Math.min(ids.length, next.limit) === releases.length
+            Math.min(ids.length, next.limit) === cards.size
         ) {
             displayed = next;
             grid.style.gridTemplateColumns =
@@ -868,7 +988,11 @@ export function mount(
         for (const el of root.querySelectorAll(
             ":scope > :is(.mg-selection,.mg-tools,.mg-grid,nav)",
         ))
-            el.inert = pending || recovering || Boolean(interrupted);
+            el.inert =
+                pending ||
+                Boolean(interrupted) ||
+                (recovering && !el.matches("nav,.mg-grid")) ||
+                (el.matches(".mg-selection") && indexing);
         back.disabled = pending || recovering || interrupted || !undo.length;
         forward.disabled = pending || recovering || interrupted || !redo.length;
     }
@@ -880,7 +1004,7 @@ export function mount(
         else await commit(changes, notice, target, source);
     }
     async function changeLinks(changes, target = undo, source) {
-        if (pending) return;
+        if (pending || recovering || interrupted) return;
         pending = true;
         historyButtons();
         const next = new Map(links);
@@ -1180,12 +1304,13 @@ export function mount(
             e.defaultPrevented ||
             e.isComposing ||
             pending ||
-            recovering ||
             interrupted ||
             e.target.closest(
                 "input,textarea,select,[contenteditable],summary,.mg-menu",
             ) ||
-            document.querySelector("dialog[open],.mg-menu[open]")
+            document.querySelector(
+                'dialog[open],.mg-menu[open],#menu-trigger[aria-expanded="true"]',
+            )
         )
             return;
         if (
@@ -1270,7 +1395,11 @@ export function mount(
             worker.terminate();
             channel.close();
             resize.disconnect();
-            releases.forEach((fn) => fn());
+            clearTimeout(releaseTimer);
+            window.removeEventListener("pointerup", releasePress, true);
+            window.removeEventListener("pointercancel", finishPress, true);
+            window.removeEventListener("blur", finishPress);
+            for (const entry of cards.values()) entry.release();
             for (const panel of root.querySelectorAll("dialog")) panel.close();
             document.removeEventListener("keydown", keyboard);
             root.replaceChildren();
