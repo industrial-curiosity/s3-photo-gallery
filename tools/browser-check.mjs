@@ -2363,6 +2363,217 @@ async function checkMenus(page, context) {
     assert.equal((await requests()).length, 5);
 }
 
+async function checkConnectorReset(browser, width) {
+    const context = await browser.newContext({
+        viewport: { width, height: 850 },
+    });
+    await markTest(context);
+    const endpoint = "https://credentials.invalid";
+    const requests = [];
+    let release, started;
+    const delayed = new Promise((resolve) => (release = resolve));
+    const waiting = new Promise((resolve) => (started = resolve));
+    await context.route(endpoint + "/**", async (route) => {
+        const req = route.request();
+        const auth = req.headers().authorization;
+        requests.push([req.url(), req.postData(), auth]);
+        if (auth === "Bearer delayed-key") {
+            started();
+            await delayed;
+        }
+        if (auth === "Bearer echo-key")
+            return route.fulfill({
+                status: 500,
+                headers: { "Access-Control-Allow-Origin": base },
+                json: { error: auth },
+            });
+        await route.fulfill({
+            status: auth === "Bearer revoked-key" ? 403 : 200,
+            headers: { "Access-Control-Allow-Origin": base },
+            json: {
+                catalogId: auth === "Bearer changed-key" ? "other" : "test",
+                generation: "1",
+                sequence: "1",
+                items: [],
+                categories: [],
+            },
+        });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    await page.goto(base);
+    const records = () =>
+        page.evaluate(() => JSON.parse(localStorage.libraries));
+    const submit = async (key) => {
+        await page.fill("#key", key);
+        await page.click("#open");
+    };
+    const protect = async (pass) => {
+        await page.fill("#new-pass", pass);
+        await page.click("#confirm-key");
+    };
+    const unlock = async (pass) => {
+        await page.fill("#pass", pass);
+        await page.click("#open");
+    };
+    await page.fill("#label", "Family");
+    // Check both name-based fill and managers that pair a password with
+    // the nearest preceding text, email or telephone field.
+    const loginPair = () => page.evaluate(() => {
+        const fields = [...document.querySelectorAll("#connect input")].filter(
+            (field) => !field.disabled && !field.readOnly && field.checkVisibility(),
+        );
+        const password = fields.findIndex((field) => field.type === "password");
+        const candidates = fields.slice(0, password).filter((field) =>
+            ["text", "email", "tel"].includes(field.type),
+        );
+        return [...candidates, fields[password]].map((field) => [
+            field.id, field.name, field.type, field.autocomplete,
+        ]);
+    });
+    const expectedPair = [
+        ["endpoint", "username", "text", "username"],
+        ["key", "password", "password", "current-password"],
+    ];
+    assert.deepEqual(await loginPair(), expectedPair);
+    assert.equal(await page.getAttribute("#endpoint", "inputmode"), "url");
+    await page.evaluate((url) => {
+        const fields = document.querySelector("#connect").elements;
+        fields.namedItem("username").value = url;
+        fields.namedItem("password").value = "first-key";
+    }, endpoint);
+    assert.equal(await page.inputValue("#label"), "Family");
+    assert(!(await page.isChecked("#remember")));
+    assert(await page.isDisabled("#pass"));
+    await page.check("#remember");
+    await protect("first-passphrase");
+    assert.equal(requests.length, 0);
+    await page.click("#open");
+    await page.waitForSelector("#menu-trigger");
+    await lockLibrary(page);
+    const original = await records();
+    assert(await page.isDisabled("#key"));
+    await unlock("wrong-passphrase");
+    await page.waitForSelector('#status:text("Check the passphrase")');
+    await page.click("#reset-pass");
+    assert.equal(await page.inputValue("#pass"), "");
+    assert.deepEqual(await loginPair(), expectedPair);
+    await page.fill("#endpoint", endpoint + "/different");
+    const before = requests.length;
+    await submit("rotated-key");
+    await page.waitForSelector('#status:text("separate connection")');
+    assert.equal(requests.length, before);
+    await page.click("#cancel-reset");
+    await page.click("#reset-pass");
+    await submit("revoked-key");
+    await page.waitForSelector('#status:text("rejected")');
+    await submit("echo-key");
+    await page.waitForSelector('#status:text("Could not verify")');
+    assert.doesNotMatch(await page.textContent("#status"), /echo-key/);
+    await submit("changed-key");
+    await page.waitForSelector('#status:text("identity changed")');
+    await submit("delayed-key");
+    await waiting;
+    await page.evaluate(() =>
+        document.querySelector("#connect").requestSubmit(),
+    );
+    await page.selectOption("#saved", "");
+    assert.equal(await page.inputValue("#key"), "");
+    release();
+    await page.selectOption("#saved", original[0].id);
+    await page.click("#reset-pass");
+    await context.setOffline(true);
+    await page.waitForSelector("#offline");
+    await context.setOffline(false);
+    await page.waitForSelector("#offline", { state: "hidden" });
+    await submit("rotated-key");
+    await page.waitForSelector("#protection");
+    await page.evaluate(() => {
+        document.querySelector("#new-pass").value = "short";
+        document.querySelector("#protect").requestSubmit();
+    });
+    assert(await page.isVisible("#protection"));
+    await protect("short");
+    assert(await page.isVisible("#protection"));
+    assert(await page.isHidden("#plaintext"));
+    await page.click("#cancel-key");
+    await page.click("#reset-pass");
+    await submit("rotated-key");
+    await page.waitForSelector("#protection");
+    await page.evaluate(() => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+            if (name === "libraries") {
+                Storage.prototype.setItem = set;
+                throw new DOMException("full", "QuotaExceededError");
+            }
+            return set.call(this, name, value);
+        };
+    });
+    await protect("next-passphrase");
+    await page.waitForSelector('#status:text("Could not save")');
+    assert.deepEqual(await records(), original);
+    await submit("rotated-key");
+    await page.waitForSelector("#protection");
+    const other = await context.newPage();
+    await other.goto(base);
+    await other.click("#reset-pass");
+    await other.fill("#key", "rotated-key");
+    await other.click("#open");
+    await other.fill("#new-pass", "next-passphrase");
+    await other.click("#confirm-key");
+    await other.waitForSelector("#menu-trigger");
+    await page.waitForSelector("#pass");
+    assert(await page.isHidden("#protection"));
+    const [updated] = await records();
+    assert.notDeepEqual(updated.encrypted, original[0].encrypted);
+    assert.deepEqual(await records(), [
+        { ...original[0], encrypted: updated.encrypted },
+    ]);
+    await lockLibrary(other);
+    await unlock("first-passphrase");
+    await page.waitForSelector('#status:text("Check the passphrase")');
+    await unlock("next-passphrase");
+    await page.waitForSelector("#menu-trigger");
+    assert.equal(requests.at(-1)[2], "Bearer rotated-key");
+    await lockLibrary(page);
+    await page.click("#reset-pass");
+    await submit("rotated-key");
+    await page.waitForSelector("#protection");
+    // Fail tab setup after the replacement was committed.
+    await page.evaluate(() => {
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+            if (name.startsWith("gallery.key.")) {
+                Storage.prototype.setItem = set;
+                throw new DOMException("full", "QuotaExceededError");
+            }
+            return set.call(this, name, value);
+        };
+    });
+    await protect("last-passphrase");
+    await page.waitForSelector('#status:text("Passphrase saved")');
+    await unlock("last-passphrase");
+    await page.waitForSelector("#menu-trigger");
+    await lockLibrary(page);
+    await page.click("#reset-pass");
+    await submit("rotated-key");
+    await page.waitForSelector("#protection");
+    other.once("dialog", (dialog) => dialog.accept());
+    await other.click("#forget");
+    await page.waitForSelector("#label:not([readonly])");
+    assert(await page.isHidden("#protection"));
+    assert.deepEqual(await records(), []);
+    assert.equal(
+        requests.filter(([, , auth]) => auth === "Bearer delayed-key").length,
+        1,
+    );
+    assert.doesNotMatch(JSON.stringify(requests), /passphrase/);
+    for (const [url, body] of requests) assert.doesNotMatch(url + body, /-key/);
+    await context.close();
+    console.log("Connector reset passed at", width, "px");
+}
+
 async function checkGallery(browser) {
     const hostedContext = await browser.newContext();
     await markTest(hostedContext);
@@ -2370,6 +2581,7 @@ async function checkGallery(browser) {
     hosted.setDefaultTimeout(8000);
     await hosted.goto(base);
     await hosted.waitForFunction(() => navigator.serviceWorker.controller);
+    assert(await hosted.isHidden("#connect"));
     await hosted.click("#accept");
     assert.equal(await hosted.title(), "Old Gallery");
     assert.equal(
@@ -3105,6 +3317,7 @@ async function checkGallery(browser) {
         );
         await lockLibrary(page);
         await page.selectOption("#saved", { label: "Work" });
+        assert(await page.isEditable("#endpoint"));
         await page.fill("#key", "work-key");
         await page.check("#remember");
         await page.click("#confirm-key");
@@ -4490,6 +4703,8 @@ let browser;
 try {
     browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
     hostedMode = false;
+    if (!process.argv.includes("--zoom-only"))
+        for (const width of [1280, 390]) await checkConnectorReset(browser, width);
     await checkInspection(browser);
     console.log("Photo and video inspection passed");
     hostedMode = true;

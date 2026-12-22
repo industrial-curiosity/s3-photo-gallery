@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { handler } from "../handlers/auth/index.mjs";
 import { createHash } from "node:crypto";
 import { due, secret } from "../static-website/storage.mjs";
+import { saveConnector, verifyConnector } from "../static-website/connectors.mjs";
 import { client } from "../static-website/library.mjs";
 test("key digest verifies only a paired connector until revocation", async () => {
     const id = "1234567890123456",
@@ -33,15 +34,109 @@ test("remembered keys require the correct passphrase", async () => {
     assert.equal(await secret(encrypted, "test password", true), "test key");
     await assert.rejects(() => secret(encrypted, "other password", true));
 });
+const legacy = {
+    salt: [187,223,41,34,37,58,116,233,97,65,240,47,170,174,213,99],
+    iv: [123,163,163,225,54,223,95,81,28,19,74,173],
+    data: [99,208,36,32,162,18,168,10,70,22,28,148,62,89,82,172,145,249,106,241,181,180,201,97,35,121],
+};
 test("previous gallery releases' saved keys still unlock at their pinned endpoint", async () => {
-    const legacy = {
-        salt: [187,223,41,34,37,58,116,233,97,65,240,47,170,174,213,99],
-        iv: [123,163,163,225,54,223,95,81,28,19,74,173],
-        data: [99,208,36,32,162,18,168,10,70,22,28,148,62,89,82,172,145,249,106,241,181,180,201,97,35,121],
-    };
     assert.equal(await secret(legacy, "legacy password", true, "https://a.invalid"), "legacy key");
     await assert.rejects(() => secret(legacy, "legacy password", true, "https://b.invalid"));
 });
+test("verification pins the endpoint before sending a replacement key and checks identity", async (t) => {
+    const pin = {
+        endpoint: "https://a.invalid",
+        catalogId: "a",
+        generation: "1",
+    };
+    const signal = new AbortController().signal;
+    const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+        assert.equal(url, pin.endpoint + "/v2/library");
+        assert.equal(options.headers.Authorization, "Bearer rotated");
+        return Response.json({ ...pin, generation: "2" });
+    });
+    for (const url of [
+        "https://b.invalid",
+        "http://a.invalid",
+        "https://user@a.invalid",
+    ])
+        assert.throws(
+            () => verifyConnector(url, "rotated", signal, pin),
+            /endpoint/,
+        );
+    assert.equal(fetch.mock.callCount(), 0);
+    await assert.rejects(
+        verifyConnector(pin.endpoint + "/", "rotated", signal, pin),
+        /identity/,
+    );
+});
+test("replacement preserves current settings and rejects stale saves for both encrypted formats", async (t) => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "localStorage",
+    );
+    t.after(() => {
+        if (descriptor)
+            Object.defineProperty(globalThis, "localStorage", descriptor);
+        else delete globalThis.localStorage;
+    });
+    let record, fail;
+    Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: {
+            getItem: () => record,
+            setItem: (_, value) => {
+                if (fail) throw Error("quota");
+                record = value;
+            },
+        },
+    });
+    const endpoint = "https://a.invalid";
+    const signal = new AbortController().signal;
+    const replacement = await secret(
+        "rotated",
+        "new passphrase",
+        false,
+        endpoint,
+    );
+    for (const encrypted of [
+        legacy,
+        await secret("old", "old passphrase", false, endpoint),
+    ]) {
+        const pin = { id: "one", endpoint, encrypted };
+        const latest = { ...pin, persist: true, label: "edited" };
+        const other = { id: "two" };
+        const original = (record = JSON.stringify([other, latest]));
+        const save = async () =>
+            saveConnector(pin, { encrypted: replacement }, signal);
+        fail = true;
+        await assert.rejects(save(), /quota/);
+        assert.equal(record, original);
+        fail = false;
+        await assert.rejects(
+            saveConnector(pin, { encrypted: replacement }, AbortSignal.abort()),
+            { name: "AbortError" },
+        );
+        assert.equal(record, original);
+        const saved = await save();
+        assert.deepEqual(JSON.parse(record), [
+            other,
+            { ...latest, encrypted: replacement },
+        ]);
+        assert.equal(
+            await secret(saved.encrypted, "new passphrase", true, endpoint),
+            "rotated",
+        );
+        await assert.rejects(
+            async () => saveConnector(pin, pin, signal),
+            /changed/,
+        );
+        record = "[]";
+        await assert.rejects(save(), /changed/);
+        assert.equal(record, "[]");
+    }
+});
+
 test("client rejects changed library identity", async (t) => {
     t.mock.method(globalThis, "fetch", async () =>
         Response.json({ catalogId: "new", generation: "1" }),

@@ -11,6 +11,20 @@ Run `npm run test:browser -- --zoom-only` for the photo and video inspection che
 
 In the editor and fullscreen, the browser checks verify that a quick mouse click on the video picture toggles playback exactly once at 1×, intermediate zoom and 10×. They cover the [click limits](gallery-design.md#manager-behavior-and-writes) of 300 ms and 5 CSS pixels, small pointer movements, holds, drags that reverse direction or reach an edge, and interrupted presses. Video checks also cover playing and paused zoom, fixed playback controls, keyboard access, touch reveal, replay, unavailable seeking, blocked playback and signed URL renewal.
 
+## Password managers and reset
+
+`npm run test:browser` fills the named username and password fields without typing events at 1280 and 390 pixels. It also checks that the endpoint is the only editable text candidate before the password and that Display name stays intact. It checks explicit submission, failed verification and storage writes, cancellation, offline recovery, competing tabs, key rotation, Lock and reopening. These checks use synthetic credentials and a mocked API.
+
+An isolated comparison using Bitwarden’s [username selection](https://github.com/bitwarden/clients/blob/main/apps/browser/src/autofill/services/autofill.service.ts) and [inline field checks](https://github.com/bitwarden/clients/blob/main/apps/browser/src/autofill/services/inline-menu-field-qualification.service.ts) reproduced the previous Display name match. The revised form matched API endpoint and qualified both login fields for inline autofill. This exercised the matching methods with synthetic form details. To verify the complete extension, use a test profile and synthetic login, try both the inline menu and manual autofill, and confirm the display name is unchanged.
+
+To check native autofill separately, use a fresh browser profile with sync off and a local gallery build on one loopback origin. Keep the same port throughout.
+
+1. In the browser’s password manager, add a login for the **gallery origin**. Use `https://a.invalid` as the username and a synthetic key as the password.
+2. Open the gallery and click **Display name**. Check that **API endpoint** and **Connector key** fill together, **Remember key** stays off and the form waits for **Open library**. Leave the form unsubmitted.
+3. Add a second login for the same origin with `https://b.invalid` and a different synthetic key. Open a fresh tab and select the second login or prefill its endpoint before autofill. Check that the matching key fills. Record the browser version and whether each pair matched. Omit field values and screenshots of credentials.
+
+In a clean Chromium 161.0.8219.4 profile both pairs saved through the native manager. An empty form defaulted to the first login. With the second endpoint prefilled on page load, Chromium supplied the matching second key. This check did not exercise the automatic save prompt or suggestion picker.
+
 ## Automatic updates and release retention
 
 Run `npm run test:browser` to exercise failed installation and offline shell reopening, then simultaneous idle, editing and offline tabs. The test simulates one tab reporting offline while the others install the update. It holds a save open across the reload check and verifies the saved record and connection after reload.

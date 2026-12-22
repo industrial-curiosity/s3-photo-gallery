@@ -95,34 +95,43 @@
                         I understand and trust this site
                     </button>
                 </div>
-                <form id="connect" hidden>
+                <form id="connect" method="post" hidden>
                     <h2>Connect a library</h2>
                     <p id="instructions">Run <code>npm run connect:api</code> in your gallery
                         checkout to get the API endpoint and find the matching
                         connector key. Paste the endpoint first, then the key file
                         contents. Choose any display name.</p>
                     <label>Library<select id="saved"></select></label>
-                    <label
-                        >Display name<input
-                            id="label"
-                            required
-                            maxlength="64"
-                            placeholder="Family photos"
-                    /></label>
+                    <!-- Keep the login pair first. Some managers skip type="url"
+                         and fill the preceding text field as the username. -->
                     <label
                         >API endpoint<input
                             id="endpoint"
+                            name="username"
                             required
-                            type="url"
+                            type="text"
+                            inputmode="url"
+                            autocapitalize="none"
+                            autocorrect="off"
+                            spellcheck="false"
                             placeholder="https://…"
-                            autocomplete="off"
+                            autocomplete="username"
                     /></label>
                     <label id="credential"
                         >Connector key<input
                             id="key"
+                            name="password"
                             required
                             type="password"
+                            autocomplete="current-password"
+                    /></label>
+                    <label
+                        >Display name<input
+                            id="label"
                             autocomplete="off"
+                            required
+                            maxlength="64"
+                            placeholder="Family photos"
                     /></label>
                     <label class="tick"
                         ><input type="checkbox" id="cache" checked /> Cache
@@ -145,6 +154,8 @@
                         locally without encryption.
                     </p>
                     <button type="submit" id="open">Open library</button>
+                    <button id="reset-pass" type="button" hidden>Reset passphrase</button>
+                    <button id="cancel-reset" type="button" hidden>Cancel</button>
                     <button id="forget" type="button" hidden>
                         Forget library
                     </button>
@@ -154,9 +165,9 @@
                         <h2 id="protection-title">Remember key</h2>
                         <p>Choose a passphrase of at least 10 characters to encrypt this key on this device.</p>
                         <label>Passphrase
-                            <input id="new-pass" type="password" required minlength="10" autocomplete="new-password" autofocus />
+                            <input id="new-pass" disabled type="password" required minlength="10" autocomplete="new-password" autofocus />
                         </label>
-                        <label class="tick">
+                        <label class="tick" id="plaintext-choice">
                             <input id="plaintext" type="checkbox" />
                             I accept the risk of storing my connector key unencrypted. Anyone with access to this browser profile can read and use it.
                         </label>

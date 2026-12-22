@@ -217,7 +217,9 @@ body {
 #protection::backdrop {
     background: #192f3066;
 }
-#panel #cancel-key {
+#panel #cancel-key,
+#panel #reset-pass,
+#panel #cancel-reset {
     color: #125953;
     background: transparent;
 }

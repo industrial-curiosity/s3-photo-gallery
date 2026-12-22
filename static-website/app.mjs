@@ -3,9 +3,16 @@ import { mount } from "./manager.mjs";
 import { updates } from "./update.mjs";
 import { secret, clearLibrary, photoCaching, setPhotoCaching } from "./storage.mjs";
 import { client, library } from "./library.mjs";
+import {
+    connectors,
+    connectionEndpoint,
+    sameCredential,
+    saveConnector,
+    updateConnectors,
+    verifyConnector,
+} from "./connectors.mjs";
 const el = (id) => document.getElementById(id);
 const notice = (message) => (el("status").textContent = message);
-const connectors = () => JSON.parse(localStorage.getItem("libraries") || "[]");
 const selected = () => connectors().find((c) => c.id === el("saved").value);
 const channel = new BroadcastChannel("gallery-devices");
 let manager, controller, refresh, active;
@@ -18,7 +25,12 @@ addEventListener("beforeunload", (event) => {
 const sessionName = (id) => "gallery.key." + id;
 const tabChoice = "gallery.current";
 function rememberChoice(id, open = false) {
-    sessionStorage.setItem(tabChoice, JSON.stringify({ id, open }));
+    try {
+        sessionStorage.setItem(tabChoice, JSON.stringify({ id, open }));
+    } catch {
+        // A tab without storage can still show setup and unlock manually.
+        sessionStorage.removeItem(tabChoice);
+    }
 }
 function readSession(name) {
     try {
@@ -59,30 +71,62 @@ function choices(id) {
             : (list.at(-1)?.id ?? "");
     select();
 }
-let protection;
+let protection, resetPin, resolvePassphrase;
 function select() {
+    if (resetPin) {
+        controller?.abort();
+        resetPin = undefined;
+        el("open").disabled = false;
+    }
     const config = selected();
     protection = undefined;
     el("protection").close();
     el("protect").reset();
     el("instructions").hidden = Boolean(config);
-    for (const field of ["label", "endpoint"]) {
-        el(field).value = config?.[field] ?? "";
-        el(field).readOnly = Boolean(config);
-    }
+    el("label").value = config?.label ?? "";
+    el("label").readOnly = Boolean(config);
+    el("endpoint").value = config?.endpoint ?? "";
     el("cache").checked = config?.persist ?? true;
     el("cache").disabled = Boolean(config);
     const remembered = Boolean(config?.encrypted || config?.plaintext);
     el("remember").checked = el("remember").disabled = remembered;
+    el("key").readOnly = false;
     el("key").value = el("pass").value = "";
     el("forget").hidden = !config;
     const available = storedKey(config);
-    el("credential").hidden = Boolean(available || config?.encrypted);
+    el("key").disabled = el("credential").hidden = Boolean(available || config?.encrypted);
+    // Managers need a writable username whenever they can fill a key.
+    // connectionEndpoint still checks the saved endpoint before any request.
+    el("endpoint").readOnly = el("key").disabled;
     el("key").required = !el("credential").hidden;
-    el("password").hidden = !config?.encrypted || Boolean(available);
+    el("pass").disabled = el("password").hidden = !config?.encrypted || Boolean(available);
     el("pass").required = !el("password").hidden;
+    el("reset-pass").hidden = el("password").hidden;
+    el("cancel-reset").hidden = true;
+    el("open").textContent = "Open library";
     keyStatus();
 }
+el("reset-pass").onclick = () => {
+    const pin = selected();
+    if (!pin?.encrypted) return choices(pin?.id);
+    resetPin = pin;
+    el("key").value = el("pass").value = "";
+    el("pass").disabled = el("password").hidden = true;
+    el("pass").required = false;
+    el("credential").hidden = el("key").disabled = false;
+    el("key").required = true;
+    el("endpoint").readOnly = false;
+    el("forget").hidden = el("reset-pass").hidden = true;
+    el("cancel-reset").hidden = false;
+    el("open").textContent = "Verify key";
+    notice("");
+    el("key").focus();
+};
+el("cancel-reset").onclick = () => {
+    select();
+    notice("");
+    el("pass").focus();
+};
 function keyStatus() {
     const config = selected();
     el("key-status").textContent = choiceStatus(config);
@@ -98,11 +142,18 @@ function choiceStatus(config) {
           ? "Key available in this tab."
           : "";
 }
+function showProtection(reset) {
+    el("protect").reset();
+    el("plaintext-choice").hidden = el("plaintext").disabled = reset;
+    el("protection-title").textContent = reset ? "Reset passphrase" : "Remember key";
+    el("confirm-key").textContent = reset ? "Save and open library" : "Continue";
+    el("new-pass").disabled = false;
+    el("protection").showModal();
+}
 el("remember").onchange = () => {
     protection = undefined;
     if (!el("remember").checked) return keyStatus();
-    el("new-pass").disabled = false;
-    el("protection").showModal();
+    showProtection(false);
 };
 el("plaintext").onchange = () => {
     el("new-pass").value = "";
@@ -111,13 +162,32 @@ el("plaintext").onchange = () => {
 el("cancel-key").onclick = () => el("protection").close();
 el("protection").onclose = () => {
     el("protect").reset();
+    el("new-pass").disabled = true;
+    if (resolvePassphrase) {
+        resolvePassphrase(null);
+        resolvePassphrase = undefined;
+    }
     if (!protection && !el("remember").disabled) el("remember").checked = false;
 };
 el("protect").onsubmit = (event) => {
     event.preventDefault();
+    const field = el("new-pass");
+    // Autofill can bypass minlength when it sets the value without typing.
+    if (!field.disabled && field.value.length < field.minLength) {
+        field.setCustomValidity("Use at least " + field.minLength + " characters.");
+        field.reportValidity();
+        field.setCustomValidity("");
+        return;
+    }
+    if (resolvePassphrase) {
+        resolvePassphrase(field.value);
+        resolvePassphrase = undefined;
+        el("protection").close();
+        return;
+    }
     protection = el("plaintext").checked
         ? { plaintext: true }
-        : { pass: el("new-pass").value };
+        : { pass: field.value };
     keyStatus();
     el("protection").close();
 };
@@ -259,6 +329,10 @@ el("libraries").onchange = () => {
 };
 addEventListener("storage", (event) => {
     if (event.key === "libraries" && active) switcher();
+    if (event.key === "libraries" && resetPin && !sameCredential(resetPin, selected())) {
+        choices(el("saved").value);
+        notice("Connection changed. Select the library again.");
+    }
     if (
         event.key === "gallery.trusted" &&
         event.newValue === "yes" &&
@@ -308,10 +382,10 @@ el("forget").onclick = async () => {
     )
         return;
     notice("Removing library…");
-    localStorage.setItem(
-        "libraries",
-        JSON.stringify(connectors().filter((c) => c.id !== id)),
-    );
+    await updateConnectors((list) => {
+        const index = list.findIndex((c) => c.id === id);
+        if (index >= 0) list.splice(index, 1);
+    });
     clearSession(id);
     channel.postMessage({ forgot: id });
     try {
@@ -327,42 +401,34 @@ el("forget").onclick = async () => {
 el("connect").onsubmit = async (event) => {
     event.preventDefault();
     if (!navigator.onLine) return pauseBrowsing();
-    const pin = selected(),
-        name = el("label").value.trim();
-    const url = new URL(el("endpoint").value);
-    if (
-        url.protocol !== "https:" ||
-        url.username ||
-        url.password ||
-        url.search ||
-        url.hash ||
-        !name
-    )
-        return notice(
-            "Enter a name and an HTTPS endpoint without credentials, query or fragment.",
-        );
-    const endpoint = url.href.replace(/\/+$/, "");
-    if (pin && pin.endpoint !== endpoint)
-        return notice("Add a separate connection for another endpoint.");
+    if (el("open").disabled) return;
+    const reset = resetPin;
+    const pin = reset ?? selected();
+    const name = el("label").value.trim();
+    if (!name) return notice("Enter a library name.");
+    if ((el("saved").value && !pin) || (reset && !sameCredential(reset, selected())))
+        return notice("Connection changed. Select the library again.");
     const choice = protection;
     const persist = el("cache").checked;
-    el("connect").inert = true;
+    el("connect").inert = !reset;
     el("open").disabled = true;
-    notice("Opening library…");
+    if (reset) el("key").readOnly = el("endpoint").readOnly = true;
+    notice(reset ? "Verifying connector key…" : "Opening library…");
     const attempt = new AbortController();
     controller = attempt;
     let key;
+    let replacementSaved = false;
     try {
+        const endpoint = connectionEndpoint(el("endpoint").value, pin);
         const pass = el("pass").value;
-        key =
-            storedKey(pin) ||
+        if (reset) key = el("key").value.trim();
+        else key = storedKey(pin) ||
             (pin?.encrypted
                 ? await secret(pin.encrypted, pass, true, endpoint)
                 : el("key").value.trim());
-        if (!key) return notice("Enter a connector key.");
-        const request = client(endpoint, key, attempt.signal, pin);
-        const info = await request("library");
-        const config = {
+        const info = await verifyConnector(endpoint, key, attempt.signal, pin);
+        attempt.signal.throwIfAborted();
+        let config = {
             id: pin?.id ?? crypto.randomUUID(),
             catalogId: info.catalogId,
             generation: info.generation,
@@ -371,22 +437,28 @@ el("connect").onsubmit = async (event) => {
             label: name,
             persist,
         };
-        if (pin?.encrypted) config.encrypted = pin.encrypted;
-        else if (pin?.plaintext || choice?.plaintext) config.plaintext = key;
+        if (reset) {
+            el("key").value = "";
+            notice("");
+            const next = await new Promise((resolve) => {
+                resolvePassphrase = resolve;
+                showProtection(true);
+            });
+            attempt.signal.throwIfAborted();
+            if (!next) return select();
+            if (!navigator.onLine) throw Error("Reconnect and verify the key again.");
+            notice("Saving passphrase…");
+            config.encrypted = await secret(key, next, false, endpoint);
+        } else if (pin?.plaintext || choice?.plaintext) config.plaintext = key;
         else if (choice?.pass)
             config.encrypted = await secret(key, choice.pass, false, endpoint);
-        if (
-            attempt.signal.aborted ||
-            (pin && !connectors().some((c) => c.id === pin.id))
-        )
-            return;
-        localStorage.setItem(
-            "libraries",
-            JSON.stringify([
-                ...connectors().filter((c) => c.id !== config.id),
-                config,
-            ]),
-        );
+        config = await saveConnector(pin, config, attempt.signal);
+        attempt.signal.throwIfAborted();
+        if (reset) {
+            replacementSaved = true;
+            config.capabilities = info.capabilities;
+            resetPin = undefined;
+        }
         sessionStorage.setItem(
             sessionName(config.id),
             JSON.stringify({ endpoint, key }),
@@ -458,23 +530,37 @@ el("connect").onsubmit = async (event) => {
             } catch (err) {
                 if (attempt.signal.aborted) return;
                 if ([401, 403].includes(err.status) || err.identity) lock();
-                if (navigator.onLine) notice(err.message);
+                if (navigator.onLine)
+                    notice(replacementSaved ? "Passphrase saved. " + err.message : err.message);
             } finally {
                 pending = false;
             }
         };
         await refresh();
+        replacementSaved = false;
     } catch (error) {
         if (attempt.signal.aborted) return;
+        if (reset) {
+            if (replacementSaved) {
+                leave(pin.id);
+                notice("Passphrase saved. Reopen this library to continue.");
+            } else {
+                el("key").value = "";
+                if (error.name === "QuotaExceededError")
+                    notice("Could not save the passphrase. Free device storage and retry.");
+                else if (error.name === "OperationError")
+                    notice("Could not encrypt the connector key. Try again.");
+                else notice(error.message);
+            }
+            return;
+        }
         if (pin) rememberChoice(pin.id);
         if (pin && [401, 403].includes(error.status)) {
             sessionStorage.removeItem(sessionName(pin.id));
-            const list = connectors();
-            const saved = list.find((c) => c.id === pin.id);
-            if (saved?.plaintext && saved.plaintext === key) {
-                delete saved.plaintext;
-                localStorage.setItem("libraries", JSON.stringify(list));
-            }
+            if (pin.plaintext) await updateConnectors((list) => {
+                const saved = list.find((c) => c.id === pin.id);
+                if (saved?.plaintext === key) delete saved.plaintext;
+            });
             select();
         }
         notice(
@@ -484,6 +570,9 @@ el("connect").onsubmit = async (event) => {
         );
     } finally {
         if (controller === attempt) {
+            if (reset && resetPin === reset) {
+                el("key").readOnly = el("endpoint").readOnly = false;
+            }
             el("connect").inert = false;
             el("open").disabled = false;
         }
@@ -570,6 +659,7 @@ function updateBlocked() {
     if (el("setup").hidden || el("connect").hidden) return false;
     return Boolean(
         el("open").disabled ||
+        resetPin ||
         el("protection").open ||
         el("key").value ||
         el("pass").value ||

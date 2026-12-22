@@ -109,6 +109,8 @@ This reads `gallery.local.json`, checks the account and retrieves the deployed e
 
 Open the trusted website shown. In **Connect a library**, choose **Add a library**, use the suggested **Display name** or your own, and paste **API endpoint** exactly as printed. On macOS, return to the terminal and answer `y` to copy the key, paste it into **Connector key**, then clear the clipboard. Otherwise copy the full contents of the indicated file into **Connector key**. Choose **Open library**. You should see the library timeline.
 
+If you use a password manager, save a login for the gallery website with **API endpoint** as the username and **Connector key** as the password. Use one login per endpoint. Check the filled endpoint, give the library a display name and choose **Open library**. Autofill leaves **Remember key** up to you.
+
 If you skipped the CORS update or used CDK directly, merge a rule like the following into the existing media bucket CORS configuration, retaining other consumers. Replace the example origin with SiteOrigin. The owner API handles preflight. A browser may send Range when seeking video.
 
 ```json
@@ -205,6 +207,14 @@ The gallery saves each display name and API endpoint in local storage even when 
 By default, connector keys stay in session storage and survive reloads in this tab. Choose **Library menu** and then the active library’s **Lock** action to return to setup. Lock clears all session keys in the tab and keeps the library selected at setup across reloads. If the API rejects an unencrypted saved key, enter a replacement and choose whether to remember it again. To keep a key between sessions, select **Remember key** and enter a passphrase of at least 10 characters. The gallery saves the encrypted key and asks for the passphrase when you next need to unlock it. You can instead explicitly accept the risk of saving the key unencrypted. **Anyone using that browser profile can reopen a library with an unencrypted key, even after Lock.**
 
 Other code on this origin can read cached metadata, previews and original photos. On shared devices leave **Remember key** and both caching options off. Browsing and saving require connectivity. Complete pending batches before using **Forget library** to remove the connection, saved key and cached data across tabs. A copied credential remains usable until revoked.
+
+### Reset a forgotten passphrase
+
+1. Select the encrypted library on this device. If it is open, choose **Lock** first.
+2. Choose **Reset passphrase**. Check the saved API endpoint, enter the current connector key and choose **Verify key**. After key rotation, use the replacement key accepted by this library.
+3. Enter a new passphrase of at least 10 characters and choose **Save and open library**. After the next **Lock**, use the new passphrase.
+
+Verification requires a connection to the library. Canceling or failing verification leaves the old encrypted key intact. Reset replaces the encrypted key in this browser profile and keeps the library’s settings, cached data, duplicate links and pending work. It does not issue or revoke keys or sign out other tabs.
 
 ### Key rotation
 

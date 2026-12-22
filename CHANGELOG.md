@@ -1,5 +1,12 @@
 # Changelog
 
+## [Password manager support and passphrase reset] - 2026-12-22
+
+### Added
+
+- Save the API endpoint as the username and the connector key as the password for the gallery site. Autofill leaves the display name unchanged.
+- Choose **Reset passphrase** and verify the current connector key to replace a forgotten passphrase without losing cached media, settings, duplicate links or pending work.
+
 ## [Gallery browsing and photo caching] - 2026-12-21
 
 ### Added
