@@ -53,15 +53,8 @@ export function estimates() {
                 if (bytes || variants)
                     deltas.push({ sequence: item.sequence, bytes, variants });
             }
-            if (watermark >= floor)
-                for (const [id, item] of baseline) {
-                    if (!next.has(id))
-                        deltas.push({
-                            sequence: end,
-                            bytes: -item.size,
-                            variants: -item.variants,
-                        });
-                }
+            // Logical removal can precede version cleanup. Keep the last measurement.
+            if ([...baseline.keys()].some((id) => !next.has(id))) deltas = [];
         }
         baseline = next;
         watermark = end;
@@ -95,7 +88,7 @@ export function estimates() {
             completedAt: result.completedAt,
         };
     }
-    return { measure, sync, totals };
+    return { measure, sync, totals, thumbnails: () => result?.thumbnails };
 }
 
 export function usage(config, request, signal, namespace, rejected) {
@@ -303,6 +296,8 @@ export function usage(config, request, signal, namespace, rejected) {
             model.sync(records, sequence);
             render();
         },
+        thumbnails: model.thumbnails,
+        reconcile: refresh,
         check() {
             if (now() >= next) refresh();
         },

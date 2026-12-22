@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { attachment } from "../handlers/gallery/attachment.mjs";
 import { createHandler } from "../handlers/gallery/index.mjs";
+import { handler as authorize } from "../handlers/auth/index.mjs";
 import {
     albumUnion,
     applyPatch,
@@ -313,6 +314,159 @@ test("snapshot resumes from committed key and fails closed on history gaps or re
     );
     for (const after of ["2", "5"])
         assert.equal((await s.call("changes", { after })).status, 409);
+});
+
+test("ordinary connectors can start and recover purges across key rotation", async (t) => {
+    const api = library();
+    const previous = process.env.VERIFIERS;
+    t.after(() => {
+        if (previous === undefined) delete process.env.VERIFIERS;
+        else process.env.VERIFIERS = previous;
+    });
+    const original = { id: "a".repeat(16), secret: "Z".repeat(43) };
+    const replacement = { id: "b".repeat(16), secret: "Y".repeat(43) };
+    function activate({ id, secret }) {
+        process.env.VERIFIERS = JSON.stringify({
+            [id]: createHash("sha256").update(secret).digest("hex"),
+        });
+    }
+    const call = async ({ id, secret }, path, body) => {
+        const auth = await authorize({
+            headers: { authorization: "Bearer " + id + "." + secret },
+        });
+        if (!auth.isAuthorized) return { status: 403 };
+        return api.call(path, {}, body);
+    };
+    activate(original);
+    const libraryInfo = await call(original, "library");
+    assert(libraryInfo.capabilities.includes("permanent-trash-deletion"));
+    const body = {
+        catalogId: env.CATALOG_ID,
+        generation: env.GENERATION,
+        id: "52f716d8-e418-4a0b-9430-66aab47f54ee",
+        items: [
+            {
+                id: f.media[1].SK.slice("MEDIA#".length),
+                revision: f.media[1].revision,
+            },
+        ],
+    };
+    api.pages.push({ Items: [] });
+    const admitted = await call(original, "purges", body);
+    assert.equal(admitted.status, 200);
+    assert.equal(admitted.items[0].state, "queued");
+    activate(replacement);
+    const detail = "purges/" + body.id;
+    assert.equal((await call(original, "purges")).status, 403);
+    assert.equal((await call(original, detail)).status, 403);
+    assert.equal(
+        (await call(original, detail + "/continue", body)).status,
+        403,
+    );
+    api.pages.push({ Items: [] });
+    const resumed = await call(replacement, detail);
+    assert.equal(resumed.status, 200);
+    assert.deepEqual(resumed.items, admitted.items);
+    assert.equal(api.commits.length, 1);
+});
+
+test("purge admission rejects wrong identity, storage coordinates and oversized input", async () => {
+    const libraryApi = library();
+    const body = {
+        catalogId: env.CATALOG_ID,
+        generation: "1",
+        id: "52f716d8-e418-4a0b-9430-66aab47f54ee",
+        items: [{ id, revision: "r1" }],
+    };
+    assert.equal(
+        (
+            await libraryApi.call(
+                "purges",
+                {},
+                {
+                    ...body,
+                    items: [{ id, revision: "x".repeat(1024 * 1024) }],
+                },
+            )
+        ).status,
+        413,
+    );
+    assert.equal(
+        (await libraryApi.call("purges", {}, { ...body, generation: "2" }))
+            .status,
+        409,
+    );
+    assert.equal(
+        (await libraryApi.call("purges", {}, { ...body, catalogId: "other" }))
+            .status,
+        409,
+    );
+    assert.equal(
+        (await libraryApi.call("purges", {}, { ...body, bucket: "other" }))
+            .status,
+        400,
+    );
+    assert.equal(
+        (
+            await libraryApi.call(
+                "purges",
+                {},
+                { id: body.id, items: body.items },
+            )
+        ).status,
+        400,
+    );
+    assert.equal(libraryApi.commits.length, 0);
+});
+
+test("sync distinguishes missing history, deletion and a fresh import with identical metadata", async () => {
+    const s = library();
+    const old = f.examples[3];
+    const row = s.rows.get("MEDIA#" + old.id);
+    s.rows.delete(row.SK.S);
+    const change = { ...old, SK: "CHANGE#00000000000000000005", deleted: true };
+    const catchUp = async () => {
+        s.pages.push({ Items: [wire(old), wire(change)] });
+        return s.call("changes", { after: "3" });
+    };
+    s.rows.get("CONTROL").sequence.N = "5";
+    assert.equal((await catchUp()).status, 409);
+    s.rows.set(
+        "REMOVED#" + old.id,
+        wire({
+            SK: "REMOVED#" + old.id,
+            sequence: "5",
+            revision: old.revision,
+        }),
+    );
+    for (const entry of (await catchUp()).items)
+        assert.deepEqual(entry.media, {
+            id: old.id,
+            deleted: true,
+            sequence: "5",
+        });
+    assert.equal(
+        (await s.call("media-urls", {}, { ids: [old.id], variant: "original" }))
+            .status,
+        404,
+    );
+    assert.equal(s.signed.length, 0);
+    const data = JSON.parse(row.data.S);
+    data.revision = "fresh";
+    row.data.S = JSON.stringify(data);
+    row.revision.S = data.revision;
+    row.sequence.N = "6";
+    s.rows.set(row.SK.S, row);
+    assert.equal((await catchUp()).items[1].media.revision, "fresh");
+    const edit = {
+        operationId: "stale",
+        revision: old.revision,
+        base: { cloudTrashed: true },
+        patch: { cloudTrashed: false },
+    };
+    const save = (body) => s.call("media/" + old.id, {}, body, "PATCH");
+    assert.equal((await save(edit)).status, 409);
+    assert.equal((await save({ ...edit, revision: "fresh" })).status, 200);
 });
 
 test("date edits, disjoint merge, fifty fixed slots, obsolete tails and conflicts", async () => {

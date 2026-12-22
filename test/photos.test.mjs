@@ -326,3 +326,146 @@ test("writing even a small preview evicts an original first when the budget is f
     assert.equal(previews.size, 1);
     assert([...previews.keys()][0].startsWith(cached.namespace));
 });
+
+test("a stale tab cannot publish its changes as completion of another tab's partial snapshot", async () => {
+    const config = {
+        id: "one",
+        catalogId: "catalog",
+        generation: "1",
+        persist: true,
+    };
+    const view = (request) =>
+        library(config, request, new AbortController().signal);
+    let sequence = 9;
+    const stale = view(async (path) => {
+        if (sequence === 9) return { items: [], sequence: "9" };
+        const id = sequence === 10 ? "removed" : "later";
+        assert.equal(path, "changes?limit=100&after=" + (sequence - 1));
+        const value = String(sequence);
+        return {
+            items: [
+                {
+                    sequence: value,
+                    media: { id, sequence: value, deleted: true },
+                },
+            ],
+            sequence: value,
+        };
+    });
+    const key = stale.namespace + "state";
+    const original = { after: "9", complete: true };
+    stores.media.set(key, original);
+    for (const id of ["removed", "later", "other"])
+        stores.media.set(stale.namespace + id, { id, sequence: "9" });
+    const display = () => {};
+    await stale.sync(display);
+    const first = Array.from({ length: 40 }, (_, i) => ({
+        id: "id-" + i,
+        sequence: "9",
+    }));
+    const rebuilding = view(async (path) => {
+        if (path.startsWith("changes"))
+            throw Object.assign(Error("Gap"), { status: 409 });
+        if (path.startsWith("media?")) return { items: first, sequence: "10" };
+        throw Error("Interrupted");
+    });
+    await assert.rejects(rebuilding.sync(display), /Gap/);
+    await assert.rejects(rebuilding.sync(display), /Interrupted/);
+    const partial = stores.media.get(key);
+    assert.equal(partial.snapshot, true);
+    assert.equal(partial.after, "10");
+    for (sequence of [10, 11]) {
+        await stale.sync(display);
+        assert.deepEqual(stores.media.get(key), partial);
+    }
+    const resumed = view(async (path) => {
+        if (path.startsWith("snapshot"))
+            return { items: [{ id: "other", sequence: "9" }], cursor: null };
+        if (path === "categories") return { categories: [] };
+        return {
+            items: [
+                {
+                    sequence: "11",
+                    media: { id: "later", sequence: "11", deleted: true },
+                },
+            ],
+            sequence: "11",
+        };
+    });
+    const paints = [];
+    await resumed.sync((rows, complete) =>
+        paints.push([rows.length, Boolean(complete)]),
+    );
+    assert.deepEqual(paints, [
+        [40, false],
+        [41, true],
+    ]);
+    assert.equal(stores.media.get(key).complete, true);
+    assert.equal(stores.media.get(key).after, "11");
+});
+
+test("a cached first paint reads the completeness flag and its rows in one transaction", async (t) => {
+    const view = library(
+        { id: "one", catalogId: "catalog", generation: "1", persist: true },
+        async () => {
+            throw Error("Offline");
+        },
+        new AbortController().signal,
+    );
+    const state = view.namespace + "state";
+    const key = view.namespace + "old";
+    stores.media.set(state, { after: "9", complete: true });
+    stores.media.set(key, { id: "old", sequence: "9" });
+    const replace = () => {
+        stores.media.delete(key);
+        stores.media.set(state, { after: "10", snapshot: true });
+        stores.media.set(view.namespace + "partial", {
+            id: "partial",
+            sequence: "10",
+        });
+    };
+    // Replace the snapshot immediately after the first media transaction.
+    for (const method of ["get", "values"]) {
+        const read = stores.media[method].bind(stores.media);
+        t.mock.method(stores.media, method, (...args) => {
+            queueMicrotask(replace);
+            return read(...args);
+        });
+    }
+    const paints = [];
+    await assert.rejects(
+        view.sync((rows, complete) =>
+            paints.push([rows.map((row) => row.id), complete]),
+        ),
+        /Offline/,
+    );
+    assert.deepEqual(paints, [[["old"], true]]);
+    assert.equal(stores.media.has(key), false);
+});
+
+test("a stale snapshot page cannot advance a different snapshot at the same cursor", async () => {
+    const view = library(
+        { id: "one", catalogId: "catalog", generation: "1", persist: true },
+        async (path) => {
+            if (!path.startsWith("snapshot")) throw Error("Interrupted");
+            stores.media.set(key, replacement);
+            return { items: [{ id: "obsolete", sequence: "8" }], cursor: null };
+        },
+        new AbortController().signal,
+    );
+    const key = view.namespace + "state";
+    const original = {
+        after: "9",
+        snapshot: true,
+        cursor: "page",
+        checkpoint: "old",
+    };
+    const replacement = { ...original, checkpoint: "new" };
+    stores.media.set(key, original);
+    await assert.rejects(
+        view.sync(() => {}),
+        /Interrupted/,
+    );
+    assert.deepEqual(stores.media.get(key), replacement);
+    assert(!stores.media.has(view.namespace + "obsolete"));
+});

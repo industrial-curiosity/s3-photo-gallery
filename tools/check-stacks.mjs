@@ -27,6 +27,60 @@ const api = {
     generation: "1",
     verifiers: { ["0".repeat(16)]: "1".repeat(64) },
 };
+const keySchema = (hash, range) => [
+    { AttributeName: hash, KeyType: "HASH" },
+    { AttributeName: range, KeyType: "RANGE" },
+];
+const proxy = packaged.default.createHandler(
+    {
+        TABLE: api.table,
+        BUCKET: api.bucket,
+        LIBRARY: api.library,
+        PREFIX: api.prefix,
+        CATALOG_ID: api.catalogId,
+        GENERATION: api.generation,
+    },
+    async ({ input }) => {
+        if (input.Key) {
+            assert.equal(input.Key.SK.S, "CONTROL");
+            return {
+                Item: {
+                    catalogId: { S: api.catalogId },
+                    generation: { N: "1" },
+                    sequence: { N: "4" },
+                    schemaVersion: { N: "2" },
+                    state: { S: "ready" },
+                },
+            };
+        }
+        if (input.KeyConditionExpression) return { Items: [] };
+        return {
+            Table: {
+                TableStatus: "ACTIVE",
+                KeySchema: keySchema("PK", "SK"),
+                AttributeDefinitions: ["PK", "SK", "browsePK", "browseSK"].map(
+                    (AttributeName) => ({ AttributeName, AttributeType: "S" }),
+                ),
+                GlobalSecondaryIndexes: [
+                    {
+                        IndexName: "Browse",
+                        IndexStatus: "ACTIVE",
+                        Projection: { ProjectionType: "KEYS_ONLY" },
+                        KeySchema: keySchema("browsePK", "browseSK"),
+                    },
+                ],
+            },
+        };
+    },
+);
+const recovery = await proxy({
+    rawPath: "/v2/purges",
+    requestContext: {
+        http: { method: "GET" },
+    },
+});
+assert.equal(recovery.statusCode, 200);
+assert.deepEqual(JSON.parse(recovery.body).ids, []);
 try {
     const account = "000000000000";
     const stacks = {
@@ -295,7 +349,52 @@ try {
                         rule.replace(/\*$/, ""),
                     ) || rule === "LIBRARY#personal",
                 );
-            assert(!json.includes('s3:DeleteObjectVersion"') || options.site);
+            const verify = resources.find(
+                (r) =>
+                    r.Type === "AWS::Lambda::Function" &&
+                    r.Properties.Environment?.Variables?.VERIFIERS,
+            );
+            assert.deepEqual(verify.Properties.Environment.Variables, {
+                VERIFIERS: JSON.stringify(api.verifiers),
+            });
+            const grants = resources
+                .filter((r) => r.Type === "AWS::IAM::Policy")
+                .flatMap((r) => r.Properties.PolicyDocument.Statement)
+                .filter((r) => JSON.stringify(r.Resource).includes(api.bucket));
+            assert(
+                !grants.some((r) =>
+                    [r.Action].flat().includes("s3:DeleteObject"),
+                ),
+            );
+            const versions = grants.filter(
+                (r) => r.Action === "s3:ListBucketVersions",
+            );
+            const deletes = grants.filter(
+                (r) => r.Action === "s3:DeleteObjectVersion",
+            );
+            assert.equal(versions.length, 1);
+            assert.equal(deletes.length, versions.length);
+            assert.deepEqual(versions[0].Resource, listings[0].Resource);
+            assert.deepEqual(versions[0].Condition, {
+                StringLike: {
+                    "s3:prefix": [
+                        "photo-copy/personal/media/*",
+                        "photo-copy/personal/thumbnails/v1/*",
+                    ],
+                },
+            });
+            const paths = [
+                "media/*",
+                "thumbnails/v1/*/320.webp",
+                "thumbnails/v1/*/1280.webp",
+            ];
+            assert.equal(deletes[0].Resource.length, paths.length);
+            for (const path of paths)
+                assert(
+                    JSON.stringify(deletes[0].Resource).includes(
+                        "gallery-test/photo-copy/personal/" + path + '"',
+                    ),
+                );
             assert(
                 json.includes("LIBRARY#personal#ACTIVE#*") &&
                     !json.includes("personal*"),

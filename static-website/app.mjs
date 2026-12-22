@@ -1,3 +1,4 @@
+import { purgeCapability, purges, freezeTrash } from "./purges.mjs";
 import { usage } from "./usage.mjs";
 import { mount } from "./manager.mjs";
 import { updates } from "./update.mjs";
@@ -11,6 +12,7 @@ import {
     updateConnectors,
     verifyConnector,
 } from "./connectors.mjs";
+const trustVersion = "connector-deletion";
 const el = (id) => document.getElementById(id);
 const notice = (message) => (el("status").textContent = message);
 const selected = () => connectors().find((c) => c.id === el("saved").value);
@@ -335,7 +337,7 @@ addEventListener("storage", (event) => {
     }
     if (
         event.key === "gallery.trusted" &&
-        event.newValue === "yes" &&
+        event.newValue === trustVersion &&
         !el("trust").hidden
     )
         ready();
@@ -506,26 +508,104 @@ el("connect").onsubmit = async (event) => {
                 }, 0);
             }
         };
-        manager = mount(el("gallery"), { ...data, save, autoplaySound });
-        let pending;
+        const display = (items, complete, suggestions) => {
+            if (attempt.signal.aborted) return;
+            manager.update(items, complete, suggestions);
+            notice(complete ? "" : "Indexing library · Results are partial");
+        };
+        const cleanup = config.capabilities?.includes(purgeCapability)
+            ? purges(config, data.namespace, attempt.signal, pinned)
+            : null;
+        let pending,
+            running,
+            refreshAgain,
+            resumeCleanup = Boolean(cleanup);
+        let receipts = new Map();
+        const reject = (error) => {
+            if ([401, 403].includes(error.status) || error.identity) {
+                lock();
+                notice(error.message);
+                return true;
+            }
+        };
+        async function prepare(selected) {
+            if (pending || running)
+                throw Error("Wait for syncing and cleanup to finish.");
+            try {
+                const records = await data.trash(display, meter.sync);
+                return freezeTrash(
+                    config,
+                    records,
+                    selected,
+                    meter.thumbnails(),
+                );
+            } catch (error) {
+                if (!attempt.signal.aborted) reject(error);
+                throw error;
+            }
+        }
+        async function run(plan) {
+            if (running || attempt.signal.aborted) return;
+            running = true;
+            let verified = false;
+            const report = (updates, removed, completed) => {
+                if (attempt.signal.aborted) return;
+                receipts = updates;
+                verified ||= completed;
+                manager.progress(receipts);
+                if (removed) {
+                    channel.postMessage({ changed: config.id });
+                    refresh?.();
+                }
+            };
+            try {
+                const blocked = await cleanup.run(report, plan);
+                if (!attempt.signal.aborted)
+                    manager.progress(
+                        receipts,
+                        blocked,
+                        blocked ? "Some items could not be cleaned up." : "",
+                    );
+            } catch (error) {
+                if (attempt.signal.aborted || reject(error)) return;
+                manager.progress(receipts, true, error.message);
+            } finally {
+                running = false;
+                if (!attempt.signal.aborted && verified) meter.reconcile();
+            }
+        }
+        if (cleanup)
+            window.addEventListener(
+                "online",
+                () => {
+                    resumeCleanup = true;
+                },
+                { signal: attempt.signal },
+            );
+        manager = mount(el("gallery"), {
+            ...data,
+            save,
+            autoplaySound,
+            purge: cleanup && { prepare, run },
+        });
         refresh = async () => {
             if (offline.open || !navigator.onLine) return;
             meter.check();
-            if (pending || manager?.busy() || attempt.signal.aborted) return;
+            if (pending) {
+                refreshAgain = true;
+                return;
+            }
+            if (manager?.busy() || attempt.signal.aborted) return;
             pending = true;
             try {
                 if (navigator.onLine && (await manager.recover(data.resume)))
                     channel.postMessage({ changed: config.id });
                 if (attempt.signal.aborted) return;
-                await data.sync((items, complete, suggestions) => {
-                    if (attempt.signal.aborted) return;
-                    manager.update(items, complete, suggestions);
-                    notice(
-                        complete
-                            ? ""
-                            : "Indexing library · Results are partial",
-                    );
-                }, meter.sync);
+                await data.sync(display, meter.sync);
+                if (resumeCleanup && !attempt.signal.aborted) {
+                    resumeCleanup = false;
+                    run();
+                }
                 if (!attempt.signal.aborted) notice("");
             } catch (err) {
                 if (attempt.signal.aborted) return;
@@ -534,6 +614,10 @@ el("connect").onsubmit = async (event) => {
                     notice(replacementSaved ? "Passphrase saved. " + err.message : err.message);
             } finally {
                 pending = false;
+                if (refreshAgain && !attempt.signal.aborted) {
+                    refreshAgain = false;
+                    refresh();
+                }
             }
         };
         await refresh();
@@ -639,11 +723,11 @@ function ready() {
 }
 if (
     location.hostname === "photos.industrialcuriosity.com" &&
-    !localStorage.getItem("gallery.trusted")
+    localStorage.getItem("gallery.trusted") !== trustVersion
 ) {
     el("trust").hidden = false;
     el("accept").onclick = () => {
-        localStorage.setItem("gallery.trusted", "yes");
+        localStorage.setItem("gallery.trusted", trustVersion);
         ready();
     };
 } else ready();

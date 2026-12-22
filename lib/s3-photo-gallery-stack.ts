@@ -165,6 +165,27 @@ export class S3PhotoGalleryStack extends Stack {
         );
         service.addToRolePolicy(
             new PolicyStatement({
+                actions: ["s3:ListBucketVersions"],
+                resources: [bucketArn],
+                conditions: {
+                    StringLike: { "s3:prefix": paths.map((p) => p + "*") },
+                },
+            }),
+        );
+        service.addToRolePolicy(
+            new PolicyStatement({
+                actions: ["s3:DeleteObjectVersion"],
+                resources: [
+                    bucketArn + "/" + paths[0] + "*",
+                    ...["320", "1280"].map(
+                        (width) =>
+                            bucketArn + "/" + paths[1] + "*/" + width + ".webp",
+                    ),
+                ],
+            }),
+        );
+        service.addToRolePolicy(
+            new PolicyStatement({
                 actions: ["s3:ListBucket"],
                 resources: [bucketArn],
                 conditions: { StringEquals: { "s3:prefix": paths } },

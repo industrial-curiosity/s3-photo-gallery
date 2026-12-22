@@ -1,3 +1,4 @@
+import { deleteLabel } from "./purges.mjs";
 const paths = {
     Play: "M6 4v16l13-8z",
     Pause: "M6 4h4v16H6zM14 4h4v16h-4z",
@@ -10,6 +11,7 @@ const paths = {
     "Rotate right": "M21 4v6h-6m6 0a9 9 0 1 0-1 7",
     "Download original": "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
     Trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7",
+    [deleteLabel]: "M3 6h18M9 6V3h6v3M6 9l1 12h10l1-12M10 11l4 6m0-6-4 6",
     Restore: "M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7m7-9v5l3 2",
     "Item actions": "M12 5v.1M12 12v.1M12 19v.1",
 };
@@ -29,7 +31,7 @@ export function mediaLoader() {
     return loader;
 }
 
-export function mediaMenu(trashed, rotate, move, download) {
+export function mediaMenu(trashed, rotate, move, download, purge) {
     const menu = document.createElement("details");
     const boundary = () => menu.closest(".mg-full,.mg-stage,.mg-grid");
     menu.className = "mg-menu";
@@ -113,5 +115,6 @@ export function mediaMenu(trashed, rotate, move, download) {
     action("Rotate right", () => rotate(90));
     if (download) action("Download original", download);
     action(trashed ? "Restore" : "Trash", () => move(!trashed));
+    if (trashed && purge) action(deleteLabel, purge);
     return menu;
 }

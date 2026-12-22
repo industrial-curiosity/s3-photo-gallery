@@ -12,6 +12,7 @@ import {
     validId,
 } from "./catalog.mjs";
 import { control, get, many, page, validate, categories } from "./read.mjs";
+import { purge, purgeByteLimit } from "./purge.mjs";
 import { usage, listPage, capability } from "./usage.mjs";
 import { batch, patchMedia } from "./write.mjs";
 
@@ -69,9 +70,11 @@ async function route(c, event, sequence) {
     const method = event.requestContext.http.method;
     const path = event.rawPath;
     const query = event.queryStringParameters ?? {};
+    const purging = path === "/v2/purges" || path.startsWith("/v2/purges/");
     const match = /^\/v2\/media\/([a-f0-9]{64})$/.exec(path);
     if (method === "GET") {
         requireInput(!event.body);
+        if (purging) return purge(c, method, path, query);
         if (path === "/v2/categories") return categories(c, query);
         const listing = /^\/v2\/(media|snapshot|changes)$/.exec(path);
         if (listing) return page(c, listing[1], query, sequence);
@@ -89,6 +92,7 @@ async function route(c, event, sequence) {
                     "media-urls",
                     "download-original",
                     capability,
+                    "permanent-trash-deletion",
                 ],
             };
         if (match)
@@ -96,6 +100,11 @@ async function route(c, event, sequence) {
     }
     fields(query, []);
     requireInput(!event.isBase64Encoded && event.body);
+    if (purging && Buffer.byteLength(event.body) > purgeByteLimit)
+        throw new GalleryError(
+            413,
+            "Split the deletion into smaller requests.",
+        );
     const input = JSON.parse(event.body);
     requireInput(input && typeof input === "object" && !Array.isArray(input));
     const {
@@ -104,6 +113,10 @@ async function route(c, event, sequence) {
         ...body
     } = input;
     compatible(catalogId === c.catalogId && generation === c.generation);
+    if (purging) {
+        requireInput(method === "POST" && input.catalogId && input.generation);
+        return purge(c, method, path, query, input);
+    }
     if (method === "POST" && path === "/v2/" + capability) {
         fields(body, []);
         requireInput(input.catalogId && input.generation);
@@ -125,6 +138,7 @@ export function createHandler(
     signRead,
     list = listPage,
     now = Date.now,
+    sendStorage = (command, options) => storage.send(command, options),
 ) {
     const {
         LIBRARY: library,
@@ -140,6 +154,7 @@ export function createHandler(
         pk: "LIBRARY#" + library,
         root: [env.PREFIX, library].filter(Boolean).join("/") + "/",
         send,
+        storage: sendStorage,
         sign: signRead,
         list,
         now,
@@ -179,6 +194,6 @@ export function createHandler(
 
 export const handler = createHandler(
     process.env,
-    (command) => db.send(command),
+    (command, options) => db.send(command, options),
     sign,
 );

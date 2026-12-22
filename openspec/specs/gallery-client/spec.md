@@ -291,3 +291,17 @@ The client SHALL cache only verified original images of positive size up to and 
 
 - **WHEN** stored media exceeds the smaller of 256 MiB and 10% of estimated origin quota
 - **THEN** eviction removes expired entries first, then least recently used originals before previews until within budget
+
+### Requirement: Removal convergence
+
+The client SHALL remove obsolete media and cached bytes from the affected library on confirmed logical removal or snapshot reconciliation and prevent stale replies from restoring them.
+
+#### Scenario: Open viewer on another device
+
+- **WHEN** a device reconnects with a deleted photo open and an outstanding thumbnail request
+- **THEN** the viewer advances or closes, cached copies and stale actions disappear and the late response cannot repopulate them
+
+#### Scenario: Re-import or second library
+
+- **WHEN** a delayed removal arrives after a newer import or another library has the same file ID
+- **THEN** the newer import and the other library remain intact

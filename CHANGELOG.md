@@ -1,5 +1,16 @@
 # Changelog
 
+## [Permanent Trash deletion] - 2026-12-22
+
+### Added
+
+- Use **Delete permanently** for one or more trashed items, or **Empty Trash** for the entire library, including items hidden by filters. Review the count and estimated space before confirming. Deletion removes all stored versions of cloud originals and previews and cannot be undone.
+- Reopen the library to resume interrupted cleanup. Local photo-copy files remain available for re-import.
+
+### Security
+
+- Updating the owner API grants permanent deletion to every valid library connector key. Update the website too, and keep older photo-copy writers stopped until [cleanup finishes](docs/operations.md#delete-permanently).
+
 ## [Password manager support and passphrase reset] - 2026-12-22
 
 ### Added

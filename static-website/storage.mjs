@@ -45,6 +45,52 @@ export async function clearLibrary(id) {
 }
 
 const consentKey = (namespace) => namespace + "photoCaching";
+const removalKey = (namespace, id) => namespace + "removed:" + id;
+export function reconcilePreviews(tx, namespace, records, items, sequence) {
+    const local = tx.objectStore("local");
+    const store = tx.objectStore("previews");
+    const keys = store.getAllKeys(range(namespace));
+    const updates = new Map(items.map((item) => [item.id, item]));
+    keys.onsuccess = () => {
+        for (const key of keys.result) {
+            const id = key.startsWith(originals(namespace))
+                ? key.slice(originals(namespace).length)
+                : key.slice(namespace.length).split(":")[0];
+            const known = updates.get(id) ?? records.get(id);
+            if (!known || known.deleted) {
+                store.delete(key);
+                local.put(sequence, removalKey(namespace, id));
+            }
+        }
+    };
+    // Downloads signed before this snapshot cannot write back after reconciliation.
+    const key = consentKey(namespace);
+    const consent = local.get(key);
+    consent.onsuccess = () => {
+        if (consent.result) local.put(crypto.randomUUID(), key);
+    };
+}
+export function evictRemoved(tx, namespace, item) {
+    const store = tx.objectStore("previews");
+    store.delete(range(namespace + item.id + ":"));
+    store.delete(originals(namespace) + item.id);
+    ifCurrent(tx, namespace, item, () =>
+        tx
+            .objectStore("local")
+            .put(item.sequence, removalKey(namespace, item.id)),
+    );
+}
+
+export function ifCurrent(tx, namespace, item, write) {
+    const removed = tx.objectStore("local").get(removalKey(namespace, item.id));
+    removed.onsuccess = () => {
+        if (
+            !removed.result ||
+            BigInt(removed.result) < BigInt(item.sequence ?? 0)
+        )
+            write();
+    };
+}
 const originals = (namespace) => namespace + "original:";
 const photoLifetime = 24 * 60 * 60 * 1000;
 const mediaStores = ["local", "previews"];
@@ -153,21 +199,38 @@ export async function trim(force = false) {
     await transaction("previews", (store) => evict(store, budget, force));
 }
 
-export async function writePreviews(batch, signal) {
+export async function writePreviews(batch, signal, namespace) {
     const budget = await mediaBudget();
     if (budget === undefined || signal.aborted) return;
-    await transaction("previews", (store) => {
+    await transaction([...mediaStores, "media"], (tx) => {
         if (signal.aborted) return;
+        const store = tx.objectStore("previews");
         const time = Date.now();
-        for (const [key, blob] of batch) {
-            if (blob.size <= budget) store.put({ blob, time }, key);
+        for (const [key, blob, item] of batch) {
+            if (blob.size > budget) continue;
+            const save = () => store.put({ blob, time }, key);
+            if (item) {
+                const current = tx
+                    .objectStore("media")
+                    .get(namespace + item.id);
+                current.onsuccess = () => {
+                    if (current.result?.sequence === item.sequence) save();
+                };
+            } else save();
         }
-        evict(store, budget, false);
+        // Queue the budget scan after conditional writes from removal checks.
+        tx.objectStore("local").get(consentKey(namespace)).onsuccess = () =>
+            evict(store, budget, false);
     });
 }
 
 // Serialize with disable and Forget. A new opt-in cannot authorize an old download.
-export async function writePhoto({ namespace, key, revision }, blob, signal) {
+export async function writePhoto(
+    { namespace, key, revision },
+    blob,
+    signal,
+    item,
+) {
     const budget = await mediaBudget();
     if (blob && (budget === undefined || blob.size > budget)) return;
     await transaction(mediaStores, (tx) => {
@@ -181,8 +244,12 @@ export async function writePhoto({ namespace, key, revision }, blob, signal) {
                 return;
             }
             const time = Date.now();
-            store.put({ blob, time, inserted: time, original: true }, key);
-            evict(store, budget, false);
+            const save = () => {
+                store.put({ blob, time, inserted: time, original: true }, key);
+                evict(store, budget, false);
+            };
+            if (item) ifCurrent(tx, namespace, item, save);
+            else save();
         };
     });
 }

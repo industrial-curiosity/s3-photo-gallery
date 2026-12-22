@@ -171,6 +171,10 @@ async function save(c, op) {
                 replayed: true,
                 media,
             };
+        // Matching field values cannot prove that an old edit belongs to
+        // the same import after a permanent deletion.
+        if (media.revision !== op.revision)
+            compatible(!(await get(c, "REMOVED#" + op.id)), conflict);
         checkRevision(op, media);
         const previous = await control(c);
         const { actions, next, revision } = transaction(

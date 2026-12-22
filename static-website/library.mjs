@@ -5,6 +5,9 @@ import {
     range,
     transaction,
     writePreviews,
+    evictRemoved,
+    ifCurrent,
+    reconcilePreviews,
     readPhoto,
     writePhoto,
     trim,
@@ -62,46 +65,114 @@ export function library(config, request, signal, notice) {
         syncing = false,
         cache = persist,
         position,
+        previousCheckpoint,
         loaded = false;
     const active = () => signal.throwIfAborted();
+    const removed = new Map();
+    const currentItem = (item) =>
+        !removed.has(item.id) ||
+        removed.get(item.id) < BigInt(item.sequence ?? 0);
+    const available = (item) =>
+        currentItem(item) && (!loaded || records.has(item.id));
     function merge(items) {
         for (const item of items) {
             const old = records.get(item.id);
-            if (!old || BigInt(old.sequence) <= BigInt(item.sequence))
-                records.set(item.id, item);
+            if (
+                !currentItem(item) ||
+                (old && BigInt(old.sequence) > BigInt(item.sequence))
+            )
+                continue;
+            if (item.deleted) {
+                removed.set(item.id, BigInt(item.sequence));
+                records.delete(item.id);
+            } else records.set(item.id, item);
         }
     }
     async function commit(items, next, reset = false) {
         active();
-        if (cache)
+        if (cache) next.checkpoint = crypto.randomUUID();
+        const deletions = items.filter((item) => item.deleted);
+        const reconcile = !complete && next.complete;
+        if (
+            cache ||
+            deletions.length ||
+            (reconcile && typeof indexedDB !== "undefined")
+        )
             try {
-                await transaction("media", (store) => {
-                    if (reset) store.delete(range(namespace));
-                    for (const item of items)
-                        store.put(item, namespace + item.id);
-                    store.put(next, namespace + "state");
+                await transaction(["media", "local", "previews"], (tx) => {
+                    const store = tx.objectStore("media");
+                    const state = store.get(namespace + "state");
+                    state.onsuccess = () => {
+                        if (signal.aborted) return;
+                        // A rebuild can replace a complete index at the same
+                        // sequence. Only advance the checkpoint we read.
+                        const stored = state.result;
+                        const matches =
+                            stored?.checkpoint ===
+                                previousCheckpoint?.checkpoint &&
+                            stored?.after === previousCheckpoint?.after &&
+                            stored?.cursor === previousCheckpoint?.cursor &&
+                            stored?.snapshot === previousCheckpoint?.snapshot &&
+                            stored?.complete === previousCheckpoint?.complete;
+                        const advance =
+                            cache &&
+                            matches &&
+                            BigInt(stored?.after ?? 0) <= BigInt(next.after);
+                        if (reset && advance) store.delete(range(namespace));
+                        if (reconcile && (advance || (!cache && !stored)))
+                            reconcilePreviews(
+                                tx,
+                                namespace,
+                                records,
+                                items,
+                                next.after,
+                            );
+                        for (const item of advance ? items : deletions) {
+                            const key = namespace + item.id;
+                            const prior = store.get(key);
+                            prior.onsuccess = () => {
+                                if (
+                                    prior.result &&
+                                    BigInt(prior.result.sequence) >
+                                        BigInt(item.sequence)
+                                )
+                                    return;
+                                if (item.deleted) {
+                                    store.delete(key);
+                                    evictRemoved(tx, namespace, item);
+                                } else
+                                    ifCurrent(tx, namespace, item, () =>
+                                        store.put(item, key),
+                                    );
+                            };
+                        }
+                        if (advance) store.put(next, namespace + "state");
+                    };
                 });
             } catch {
+                active();
                 cache = false;
-                notice("Device storage full. Working in memory.");
+                notice?.("Device storage full. Working in memory.");
             }
         active();
         merge(items);
+        previousCheckpoint = next;
         position = next;
     }
     async function sync(display, observe = () => {}) {
-        if (syncing) return;
+        if (syncing) return false;
         syncing = true;
         try {
             if (!loaded && cache) {
                 try {
-                    position = await transaction("media", (s) =>
-                        s.get(namespace + "state"),
+                    const data = await transaction("media", (s) =>
+                        s.getAll(range(namespace)),
                     );
+                    position = data.find(
+                        (value) => !value.id && value.after !== undefined,
+                    );
+                    previousCheckpoint = position;
                     if (position) {
-                        const data = await transaction("media", (s) =>
-                            s.getAll(range(namespace)),
-                        );
                         merge(data.filter((v) => v.id));
                         complete = position.complete;
                         display(
@@ -116,6 +187,7 @@ export function library(config, request, signal, notice) {
             }
             loaded = true;
             if (!position) {
+                suggestions = [];
                 const page = await request("media?limit=40");
                 await commit(
                     page.items,
@@ -180,16 +252,28 @@ export function library(config, request, signal, notice) {
                             categories: suggestions,
                         },
                     );
-                if (page.items.length) dirty = true;
+                if (page.items.length) {
+                    dirty = true;
+                    if (
+                        page.cursor &&
+                        page.items.some((row) => row.media.deleted)
+                    ) {
+                        complete = false;
+                        observe(null);
+                        display([...records.values()], false);
+                    }
+                }
                 if (!page.cursor) break;
             } while (true);
             complete = true;
             observe(records, position.after);
             if (dirty) display([...records.values()], true, suggestions);
+            return true;
         } catch (err) {
             if (err.status === 409) {
                 observe(null);
                 position = null;
+                display([], false);
                 records.clear();
                 complete = false;
             }
@@ -214,7 +298,8 @@ export function library(config, request, signal, notice) {
         if (!cache) return;
         // Write through without advancing the sync watermark past unseen changes.
         try {
-            await transaction("media", (store) => {
+            await transaction(["media", "local"], (tx) => {
+                const store = tx.objectStore("media");
                 for (const item of items) {
                     const key = namespace + item.id;
                     const previous = store.get(key);
@@ -224,7 +309,9 @@ export function library(config, request, signal, notice) {
                             BigInt(previous.result.sequence) <=
                                 BigInt(item.sequence)
                         )
-                            store.put(item, key);
+                            ifCurrent(tx, namespace, item, () =>
+                                store.put(item, key),
+                            );
                     };
                 }
             });
@@ -340,6 +427,7 @@ export function library(config, request, signal, notice) {
     async function download(id) {
         active();
         if (!navigator.onLine) throw Error("Offline");
+        const item = records.get(id);
         const { urls } = await request("media-urls", {
             ids: [id],
             variant: "download",
@@ -347,6 +435,7 @@ export function library(config, request, signal, notice) {
             generation,
         });
         active();
+        if (item && !available(item)) throw Error("Item removed.");
         const url = new URL(urls?.[id]);
         if (url.protocol !== "https:" || url.username || url.password)
             throw Error("Invalid download link");
@@ -367,26 +456,42 @@ export function library(config, request, signal, notice) {
         download: config.capabilities?.includes("download-original")
             ? download
             : undefined,
-        ...previews(request, namespace, signal, persist),
+        async trash(display, observe) {
+            if (
+                !navigator.onLine ||
+                !complete ||
+                !(await sync(display, observe)) ||
+                !complete
+            )
+                throw Error("Wait for the library to finish syncing.");
+            if (
+                (persist ? await get(pending) : pendingMemory) ||
+                (await actions.read())
+            )
+                throw Error("Finish pending edits first.");
+            active();
+            return records;
+        },
+        ...previews(request, namespace, signal, persist, available),
     };
 }
 
-function previews(request, namespace, signal, persist) {
+function previews(request, namespace, signal, persist, currentItem) {
     const jobs = new Map(),
         queue = new Map();
     // Share one budget scan among previews finishing together.
     const pending = new Map();
     let scheduled = false;
-    function storePreview(key, blob) {
-        pending.set(key, blob);
+    function storePreview(key, blob, item) {
+        pending.set(key, [key, blob, item]);
         if (scheduled) return;
         scheduled = true;
         setTimeout(async () => {
-            const batch = [...pending];
+            const batch = [...pending.values()];
             pending.clear();
             scheduled = false;
             try {
-                await writePreviews(batch, signal);
+                await writePreviews(batch, signal, namespace);
             } catch {
                 await trim(true).catch(() => {});
             }
@@ -428,9 +533,6 @@ function previews(request, namespace, signal, persist) {
             );
             if (hit) {
                 signal.throwIfAborted();
-                transaction("previews", (s) =>
-                    s.put({ ...hit, time: Date.now() }, key),
-                ).catch(() => {});
                 return hit.blob;
             }
         }
@@ -441,7 +543,7 @@ function previews(request, namespace, signal, persist) {
         const blob = await response.blob();
         if (!(await matches(blob, entry.sha256))) return null;
         signal.throwIfAborted();
-        if (persist) storePreview(key, blob);
+        if (persist && currentItem(item)) storePreview(key, blob, item);
         return blob;
     }
     async function preview(item, size) {
@@ -455,13 +557,22 @@ function previews(request, namespace, signal, persist) {
                 load(item, size, entry, key).finally(() => jobs.delete(key)),
             );
         const blob = await jobs.get(key);
-        return blob ? URL.createObjectURL(blob) : null;
+        return blob && currentItem(item) ? URL.createObjectURL(blob) : null;
     }
-    const original = (item) => sign(item, "original");
+    const original = async (item) => {
+        const url = await sign(item, "original");
+        return currentItem(item) ? url : null;
+    };
+    const photo = photoViewer(namespace, signal, original);
     return {
         preview,
         original,
-        photo: photoViewer(namespace, signal, original),
+        async photo(item, viewer) {
+            const url = await photo(item, viewer);
+            if (currentItem(item)) return url;
+            if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+            return null;
+        },
     };
 }
 
@@ -547,7 +658,7 @@ async function loadPhoto(namespace, item, signal, original) {
     }
     const blob = await verifiedPhoto(response, item, signal);
     signal.throwIfAborted();
-    await writePhoto(cached, blob, signal).catch(() => {});
+    await writePhoto(cached, blob, signal, item).catch(() => {});
     return blob;
 }
 

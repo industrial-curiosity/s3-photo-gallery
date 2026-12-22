@@ -32,7 +32,7 @@ Photo-copy provides every library setting needed for `gallery.local.json`. The J
 npm run discover:api-config
 ```
 
-Choose a new stack name unique in your account and region (default `family`), enter that region and paste the entire JSON when prompted. Discovery runs locally without scanning AWS. It fills the empty verifier map, saves the API stack in the ignored `gallery.local.json` and writes the private key to `connector-*.key`. Move the key to secure storage outside the checkout. Anyone with this key can read and edit the library. Keep it out of configuration, command arguments, URLs and logs.
+Choose a new stack name unique in your account and region (default `family`), enter that region and paste the entire JSON when prompted. Discovery runs locally without scanning AWS. It fills the empty verifier map, saves the API stack in the ignored `gallery.local.json` and writes the private key to `connector-*.key`. Move the key to secure storage outside the checkout. Anyone with this key can read, edit and permanently delete trashed files in the library. Keep it out of configuration, command arguments, URLs and logs.
 
 For an existing configuration, skip discovery. Run the following and accept the default file or enter a path.
 
@@ -46,7 +46,7 @@ To specify the file directly, use this equivalent command.
 npm run deploy:api -- gallery.local.json
 ```
 
-The wrapper builds, runs a template diff and requests CDK approval for changes. Review the account, region, stack name, permissions and origins before approving. It accepts one API-only stack per file and sets `GALLERY_CONFIG` only for its child processes. After a successful CDK deploy, even with no stack changes, the wrapper checks the media bucket using the AWS CLI and the configured account as expected owner. The deployment profile needs `s3:GetBucketCORS` and, to apply a change, `s3:PutBucketCORS`. The gallery runtime keeps read-only media access.
+The wrapper builds, runs a template diff and requests CDK approval for changes. Review the account, region, stack name, permissions and origins before approving. It accepts one API-only stack per file and sets `GALLERY_CONFIG` only for its child processes. After a successful CDK deploy, even with no stack changes, the wrapper checks the media bucket using the AWS CLI and the configured account as expected owner. The deployment profile needs `s3:GetBucketCORS` and, to apply a change, `s3:PutBucketCORS`. The Gallery role can read media, list versions and delete individual versions under the bound library paths.
 
 If prompted, review the bucket, account, origins and proposed rule. Enter `y` to put the stack-named rule first, replacing any previous rule with that ID. The rule applies to the whole bucket and takes priority over later matching rules. Other rules retain their relative order. S3 replaces the full CORS configuration, so avoid concurrent changes. The wrapper checks again before writing and verifies the result. Press Enter to leave the bucket unchanged and configure it manually. If the check fails, correct the problem and rerun `deploy:api`. The stack remains deployed. Removing the stack leaves the rule in place.
 
@@ -193,6 +193,14 @@ For example, if two photos have **coast** and only one has **sunset**, adding **
 Labels, Trash and Restore show saved, unchanged and failed counts. A request can be rejected before its items run. Review refreshed values before retrying rejected and untouched items. Through 1,280 selected items, Undo covers confirmed changes together. Above that number, confirmation is required and the first successful change clears Undo and Redo. History stays in the current tab and another tab’s edits can invalidate it.
 
 Keep the library open while saving. If disconnected, reopen the same connection to resume cached work. Without caching, closing loses recovery. Refresh and check what changed before starting again. A full edit of 50,000 changed items needs at least 5,000 batch requests plus catalog reads, writes and receipt storage. Finish pending edits and close older editor tabs before rolling back. Reopen the compatible release to recover interrupted work. Rollback preserves confirmed cloud edits.
+
+### Delete permanently
+
+Open **Trash** and choose **Delete permanently** from an item's menu, or select items and choose **Delete selected permanently**. **Empty Trash** includes every trashed item in the connected library, even on other pages or hidden by filters. Check the library, count and estimated size before confirming. There is no undo. Items changed or restored before deletion starts are skipped.
+
+Deletion removes the cloud original and previews across all albums, including retained versions. The estimate excludes older versions. Local photo-copy files remain and can be imported again. Keep the gallery online until cleanup finishes. Open **Deletion** for progress and use **Retry cleanup** after resolving a failure. Reopen the same connection to resume work. Clearing browser data can lose selections that have yet to reach the server.
+
+Use your usual connector key. After updating both the [website and owner API](gallery-design.md#permanent-deletion-from-trash), reopen the library. Ordinary key rotation also transfers access to unfinished cleanup. Stop older photo-copy writers before deleting and keep them stopped until cleanup finishes. A writer that ignores the lock can recreate files during deletion.
 
 ### Review duplicates
 

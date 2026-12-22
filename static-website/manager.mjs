@@ -3,7 +3,8 @@ import { videoLengths } from "./manager-duration.mjs";
 import { linked, linkChanges } from "./manager-duplicates.mjs";
 import { get as readLocal, saveLinks } from "./storage.mjs";
 import { icon, mediaLoader, mediaMenu } from "./manager-icons.mjs";
-import { ask, edit } from "./manager-editor.mjs";
+import { deleteLabel } from "./purges.mjs";
+import { ask, edit, dialog } from "./manager-editor.mjs";
 import { manifestLimit, undoLimit } from "./actions.mjs";
 import { Selection } from "./selection.mjs";
 import { albumFilter } from "./manager-album.mjs";
@@ -79,6 +80,7 @@ export function mount(
         namespace = libraryId,
         persist,
         acknowledge,
+        purge,
     },
 ) {
     root.classList.add("mg");
@@ -642,12 +644,81 @@ export function mount(
             media,
             full,
             selected: selection.has(item.id),
+            purge: item.cloudTrashed && purge ? confirmPurge : undefined,
             selectItem(on, output) {
                 toggle(item.id, on, output);
                 syncSelection();
                 return selection.has(item.id);
             },
         });
+    }
+    async function confirmPurge(selected, output = notice) {
+        if (
+            !indexed ||
+            pending ||
+            recovering ||
+            interrupted ||
+            indexing ||
+            !navigator.onLine
+        ) {
+            output.textContent =
+                "Reconnect and finish syncing before deleting.";
+            return;
+        }
+        pending = true;
+        historyButtons();
+        try {
+            const plan = await purge.prepare(selected);
+            if (disposed) return;
+            const choice = await ask(
+                root,
+                selected ? deleteLabel : "Empty Trash",
+                plan.message,
+                ["Cancel", deleteLabel],
+            );
+            if (!disposed && choice === deleteLabel && navigator.onLine) {
+                editor?.panel.close();
+                purge.run(plan);
+            }
+        } catch (error) {
+            output.textContent = error.message;
+        } finally {
+            pending = false;
+            if (!disposed) historyButtons();
+        }
+    }
+    const status = document.createElement("div");
+    get(".mg-selection").after(status);
+    function progress(receipts, retry, error) {
+        if (disposed) return;
+        status.replaceChildren();
+        const rows = [...receipts.values()].flat();
+        if (rows.length) {
+            const counts = new Map();
+            for (const row of rows)
+                counts.set(row.state, (counts.get(row.state) ?? 0) + 1);
+            const summary = [...counts]
+                .map(([state, n]) => n + " " + state)
+                .join(" · ");
+            status.append(
+                button("Deletion · " + summary, () => {
+                    const panel = dialog(
+                        root,
+                        "Deletion details",
+                        "<pre></pre>",
+                    );
+                    panel.querySelector("pre").textContent = rows
+                        .map((row) =>
+                            [row.state, row.id, row.reason]
+                                .filter(Boolean)
+                                .join(" · "),
+                        )
+                        .join("\n");
+                }),
+            );
+        }
+        if (error) status.append(" " + error + " ");
+        if (retry) status.append(button("Retry cleanup", () => purge.run()));
     }
     function selectedControls() {
         const bar = get(".mg-selection");
@@ -671,6 +742,17 @@ export function mount(
             ),
             selection.size + " selected",
         );
+        if (purge && view.status === "trash") {
+            if (selection.size)
+                bar.append(
+                    button(
+                        "Delete selected permanently",
+                        () => confirmPurge(selection.ordered()),
+                        !indexed,
+                    ),
+                );
+            bar.append(button("Empty Trash", () => confirmPurge(), !indexed));
+        }
         if (indexed && ids.length > cards.size && !selection.frozen)
             bar.append(
                 button("Select all matching items (" + ids.length + ")", () => {
@@ -834,6 +916,9 @@ export function mount(
                     (cloudTrashed) =>
                         commit([{ item, patch: { cloudTrashed } }]),
                     media.download?.(id, notice),
+                    purge && view.status === "trash"
+                        ? () => confirmPurge([id])
+                        : undefined,
                 );
                 expand.before(menu);
             }
@@ -1474,6 +1559,7 @@ export function mount(
     }
     document.addEventListener("keydown", keyboard);
     return {
+        progress,
         async recover(resume) {
             recovering = true;
             historyButtons();
@@ -1520,7 +1606,29 @@ export function mount(
         update(items, ready, suggestions = []) {
             if (disposed) return;
             for (const value of suggestions) categories.add(value);
-            records = new Map(items.map((item) => [item.id, item]));
+            const next = new Map(items.map((item) => [item.id, item]));
+            const gone = new Set(
+                [...records.keys()].filter((id) => !next.has(id)),
+            );
+            if (gone.size) {
+                if (
+                    editor?.panel.open &&
+                    editor.items.some((item) => gone.has(item.id))
+                )
+                    editor.panel.close();
+                for (const stack of [undo, redo])
+                    for (let i = stack.length - 1; i >= 0; i--)
+                        if (
+                            stack[i].some((change) =>
+                                gone.has(change.item?.id ?? change.id),
+                            )
+                        )
+                            stack.splice(i, 1);
+                selection.toggle([...gone], false, displayed.start);
+                rememberSelection();
+                historyButtons();
+            }
+            records = next;
             complete = ready;
             reindex();
         },

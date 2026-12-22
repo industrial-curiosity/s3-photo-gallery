@@ -2574,19 +2574,174 @@ async function checkConnectorReset(browser, width) {
     console.log("Connector reset passed at", width, "px");
 }
 
+async function checkPermanentDeletion(browser) {
+    const context = await browser.newContext();
+    await markTest(context);
+    const blob = readFileSync("static-website/icon.svg");
+    const sha256 = createHash("sha256").update(blob).digest("hex");
+    const items = Array.from({ length: 25 }, (_, n) => ({
+        id: n.toString(16).padStart(64, "0"),
+        name: (n < 3 ? "Visible" : "Hidden") + n + ".jpg",
+        kind: "image",
+        size: 10000000,
+        sequence: "1",
+        revision: "first",
+        cloudTrashed: true,
+        thumbnails: { 320: { status: "ready", sha256, recipe: 1 } },
+    }));
+    const submissions = [];
+    const changes = [];
+    await context.route("https://purge.invalid/**", async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        const path = url.pathname;
+        const headers = { "Access-Control-Allow-Origin": base };
+        if (path === "/preview")
+            return route.fulfill({
+                headers,
+                body: blob,
+                contentType: "image/svg+xml",
+            });
+        const respond = (result) =>
+            route.fulfill({
+                headers,
+                json: {
+                    catalogId: "test",
+                    generation: "1",
+                    sequence: String(changes.length + 1),
+                    ...result,
+                },
+            });
+        if (path.endsWith("/library"))
+            return respond({ capabilities: ["permanent-trash-deletion"] });
+        if (path.endsWith("/purges")) {
+            if (req.method() === "GET") return respond({ ids: [] });
+            const body = req.postDataJSON();
+            submissions.push(body);
+            return respond({
+                id: body.id,
+                items: body.items.map(({ id }) => ({ id, state: "queued" })),
+                done: false,
+            });
+        }
+        if (path.endsWith("/continue")) {
+            const part = submissions.at(-1);
+            for (const { id } of part.items) {
+                const sequence = String(changes.length + 2);
+                changes.push({
+                    sequence,
+                    media: { id, sequence, deleted: true },
+                });
+            }
+            return respond({
+                id: part.id,
+                items: part.items.map(({ id }) => ({ id, state: "completed" })),
+                done: true,
+            });
+        }
+        if (path.endsWith("/changes"))
+            return respond({
+                items: changes.slice(Number(url.searchParams.get("after")) - 1),
+            });
+        if (path.endsWith("/media-urls"))
+            return respond({
+                urls: Object.fromEntries(
+                    items.map((item) => [
+                        item.id,
+                        "https://purge.invalid/preview",
+                    ]),
+                ),
+            });
+        return respond({ items, categories: [] });
+    });
+    async function connect() {
+        const page = await context.newPage();
+        page.setDefaultTimeout(8000);
+        await page.goto(base);
+        if (!(await page.inputValue("#label"))) {
+            await page.fill("#label", "Family");
+            await page.fill("#endpoint", "https://purge.invalid");
+        }
+        await page.fill("#key", "test");
+        assert(await page.isChecked("#cache"));
+        await page.click("#open");
+        await page.waitForSelector(
+            '.mg-count:text("25 in library"):not(:text("Partial"))',
+        );
+        await page.selectOption("[name=status]", "trash");
+        await page.fill("[name=q]", "Visible");
+        await page.waitForSelector('.mg-count:text("3 matches")');
+        await page.waitForSelector("article img");
+        return page;
+    }
+    const page = await connect();
+    const other = await connect();
+    await other.click('[aria-label="Edit Visible0.jpg"]');
+    await other.click("dialog .mg-menu summary");
+    await other.click('dialog .mg-menu [aria-label="Delete permanently"]');
+    await other.click('.mg-dialog button:text-is("Cancel")');
+    await page.locator("article .mg-menu summary").first().click();
+    await page.click(
+        'article .mg-menu[open] [aria-label="Delete permanently"]',
+    );
+    await page.click('.mg-dialog button:text-is("Cancel")');
+    await page.click('button:text-is("Select page")');
+    await page.click('button:text-is("Delete selected permanently")');
+    assert.match(await page.textContent(".mg-dialog p"), /3 items/);
+    await page.click('.mg-dialog button:text-is("Cancel")');
+    assert.equal(submissions.length, 0);
+    await page.click('button:text-is("Empty Trash")');
+    const warning = await page.textContent(".mg-dialog p");
+    for (const text of [
+        "Family",
+        "25 items",
+        "250 MB",
+        "hidden",
+        "cannot be undone",
+    ])
+        assert(warning.includes(text), warning);
+    await page.click('.mg-dialog button:text-is("Delete permanently")');
+    await page.waitForSelector('button:text("25 completed")');
+    await other.waitForSelector(".mg-dialog", { state: "hidden" });
+    for (const tab of [page, other]) {
+        await tab.waitForSelector('.mg-count:text("0 in library")');
+        assert(await tab.isDisabled('button:text-is("Undo")'));
+    }
+    assert.deepEqual(
+        submissions.map((part) => part.items),
+        [items.map(({ id, revision }) => ({ id, revision }))],
+    );
+    const cached = await page.evaluate(async () => {
+        const storage = await import(
+            new URL(
+                "storage.mjs",
+                document.querySelector("script[type=module]").src,
+            )
+        );
+        return storage.transaction("previews", (store) => store.count());
+    });
+    assert.equal(cached, 0);
+    await context.close();
+}
+
 async function checkGallery(browser) {
     const hostedContext = await browser.newContext();
     await markTest(hostedContext);
     const hosted = await hostedContext.newPage();
     hosted.setDefaultTimeout(8000);
+    await hosted.addInitScript(() => {
+        if (!localStorage.getItem("gallery.trusted"))
+            localStorage.setItem("gallery.trusted", "permanent-deletion");
+    });
     await hosted.goto(base);
     await hosted.waitForFunction(() => navigator.serviceWorker.controller);
     assert(await hosted.isHidden("#connect"));
+    assert.match(await hosted.textContent("#trust"), /connector\s+key.*permanently delete/s);
     await hosted.click("#accept");
     assert.equal(await hosted.title(), "Old Gallery");
     assert.equal(
         await hosted.evaluate(() => localStorage.getItem("gallery.trusted")),
-        "yes",
+        "connector-deletion",
     );
 
     const update = () =>
@@ -2763,6 +2918,7 @@ async function checkGallery(browser) {
     assert(await fresh.isHidden("#trust"));
     await fresh.close();
     hostedMode = false;
+    await checkPermanentDeletion(browser);
     await checkRefresh(browser);
     await checkNavigation(browser);
     for (const width of [1280, 390]) {

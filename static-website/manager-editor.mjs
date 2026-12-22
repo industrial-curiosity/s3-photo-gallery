@@ -516,6 +516,7 @@ export function edit(
         selected,
         selectItem,
         onUnchanged,
+        purge,
     },
 ) {
     let item = items[0];
@@ -732,6 +733,14 @@ export function edit(
                         panel.close();
                 }),
             media.download?.(item.id, output),
+            purge &&
+                (() => {
+                    if (dirty() || pending) {
+                        output.textContent = "Finish editing before deleting.";
+                        return;
+                    }
+                    purge([item.id], output);
+                }),
         );
         panel.addEventListener("close", () => (menu.open = false));
         expand.before(menu);
@@ -827,5 +836,5 @@ export function edit(
             }
         };
     }
-    return { dirty, panel };
+    return { dirty, panel, items };
 }

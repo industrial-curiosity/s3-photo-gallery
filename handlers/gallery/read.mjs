@@ -288,14 +288,50 @@ async function changes(c, q, limit, sequence) {
         c,
         Items.map((item) => "MEDIA#" + item.id.S),
     );
+    // A historical edit may now resolve to a deletion. Read the marker only
+    // for missing rows, then check for an import racing that second read.
+    const missing = Items.map((item) => item.id.S).filter(
+        (id) => !rows.has("MEDIA#" + id),
+    );
+    const removed = await many(
+        c,
+        missing.map((id) => "REMOVED#" + id),
+    );
+    const imported = await many(
+        c,
+        missing.map((id) => "MEDIA#" + id),
+    );
     const items = Items.map((item) => {
         const id = item.id.S;
         const revision = item.revision.S;
         const position = BigInt(item.SK.S.slice(7));
-        const media = decode(rows.get("MEDIA#" + id), c);
+        const row = rows.get("MEDIA#" + id) ?? imported.get("MEDIA#" + id);
+        const marker = removed.get("REMOVED#" + id);
+        if (!row) {
+            compatible(
+                counter(marker?.sequence?.N) && marker.revision?.S,
+                message,
+            );
+            const latest = BigInt(marker.sequence.N);
+            compatible(
+                latest > position ||
+                    (latest === position &&
+                        item.deleted?.BOOL === true &&
+                        marker.revision.S === revision),
+                message,
+            );
+            return {
+                id,
+                revision,
+                sequence: String(position),
+                media: { id, deleted: true, sequence: marker.sequence.N },
+            };
+        }
+        const media = decode(row, c);
         compatible(
             BigInt(media.sequence) > position ||
                 (BigInt(media.sequence) === position &&
+                    !item.deleted?.BOOL &&
                     media.revision === revision),
             message,
         );

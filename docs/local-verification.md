@@ -77,3 +77,18 @@ Run `npm run test` for the synthetic owner, client and manager checks. The owner
 Run `npm run build` and `npm run test:browser` with isolated Playwright Chromium. Check the total by keyboard and touch, hidden-tab request counts, older APIs and connection changes. The browser fixture aborts admission and a later IndexedDB checkpoint, then opens another client and verifies identical operation IDs, scoped recovery, legacy delivery and Forget. The 65-second VP8 fixture contains 130 frames so the tests can observe playback time advancing. Exercise Space, URL renewal, denied autoplay, delayed signing, page arrows, partial history replay and oversized cancellation at both review sizes where applicable.
 
 Run `npm run benchmark` for local filtering and `npm run test:stacks` for synthesized permissions. For an authorized read-only comparison, select the intended owner configuration as described in [operations](operations.md) and use `npx cdk diff --no-change-set`. Expect the Gallery code and exact listing policy. No deployment is part of these checks.
+
+## Permanent deletion
+
+Run `npm run build`, `npm run test`, `npm run test:stacks` and `npm run test:browser`. The suite uses synthetic catalog and version responses, local stacks and an isolated browser. Check normal connector access, rotation, revoked keys, a catalog without producer flags, writer lock contention, replay, partial errors, both version markers, concurrent Restore, mixed outcomes, same-hash re-import and a 50,000-item journal. Check filtered Empty Trash, cancellation and device recovery. Use the owner configuration for an authorized `npx cdk diff --method template --no-lookups`. Inspect scope for version listing and deletion and verify no bucket or table replacement.
+
+### Owner check on the chosen library
+
+The owner performs the live deletions. Deployment and live migration require explicit approval. Use the updated site and owner API with your usual connector. Stop any photo-copy writer that does not honor the lock and leave it stopped through cleanup and retries.
+
+1. Open Trash and review the entire library, including files hidden by filters. Restore anything you intend to keep before testing Empty Trash. Note the intended file IDs and an unrelated active file for comparison.
+2. Choose **Delete permanently** for one file. Check the library name and count, confirm and wait for one completed deletion.
+3. Select two other files. Choose **Delete selected permanently**, verify the count is two, then confirm and wait for both to complete.
+4. Choose **Empty Trash**. Confirm only if the count matches every remaining trashed file across all pages and filters. Wait for completion and check Trash on another connected tab or device.
+
+After each step, use **Show versions** in S3 under the configured prefix and library. Check `media/<id>`, `thumbnails/v1/<id>/320.webp` and `thumbnails/v1/<id>/1280.webp` for each deleted ID. No version or delete marker should remain. Verify the unrelated active file is unchanged. If anything is pending or blocked, check **Deletion** and resolve the failure before **Retry cleanup**. A disappearing gallery card alone does not verify storage cleanup.

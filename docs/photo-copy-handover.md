@@ -45,3 +45,13 @@ The gallery design now incorporates the isolation, lossless writes, dateOrigin, 
 ## Owner decision superseding the UNSET discussion
 
 UNSET is irrelevant after migration. Keep existing local review behavior. Omit hasUnset from the shared schema and future fixtures. No marker detection, path flag, gallery badge or UNSET test cases are needed after migration. Preserve original names and titles. Missing capture dates remain independent. This closes the UNSET question in the producer review.
+
+## Permanent deletion
+
+The gallery uses the asset lock on every purge without requiring a producer upgrade or a marker on CONTROL. Until all writers implement the [coordinated removal protocol](gallery-v2.md#coordinated-removal-protocol), stop older writers before deletion and keep them stopped until cleanup and retries finish.
+
+1. Verify bucket versioning and exclusive library prefixes. Apply the shared lock in every workspace that writes to this library. Preserve the existing connector and credentials.
+2. Before checking or uploading any media, generating or replacing previews, or writing metadata, conditionally create `WRITE#<whole-file id>` in the same partition with a unique producer owner string. Require an absent key and matching ready catalog identity and generation in the transaction. Hold ownership through the last S3 operation and catalog save. Condition the save and release on the exact owner. Defer a busy item. Never steal another owner's lock, including when its attempt lease expires.
+3. Recover an interrupted producer only after proving its process and uploads have stopped. Reconcile its storage and committed revision, then release conditionally with the recorded owner. Gallery cleanup owns purge recovery. Never clear its lock in a producer repair.
+4. On refresh, accept a confirmed removal as absent cloud media. Keep local files, Trash and approval unchanged. A subsequent import can recreate the same hash with a fresh revision and higher sequence. Preserve REMOVED and immutable history. Do not restore deleted metadata from a stale cloud save.
+5. Test both orders of a producer write and a gallery claim using synthetic fixtures. Cover imports, repairs, blocked retries, local state, fresh re-import and replay of the old purge. Keep versioning enabled and preserve outstanding locks.
