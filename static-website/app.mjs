@@ -1,3 +1,5 @@
+import { phoneBackup } from "./phone-backup.mjs";
+import { thumbnailSettings } from "./thumbnail-settings.mjs";
 import { purgeCapability, purges, freezeTrash } from "./purges.mjs";
 import { usage } from "./usage.mjs";
 import { mount } from "./manager.mjs";
@@ -12,7 +14,7 @@ import {
     updateConnectors,
     verifyConnector,
 } from "./connectors.mjs";
-const trustVersion = "connector-deletion";
+const trustVersion = "connector-uploads";
 const el = (id) => document.getElementById(id);
 const notice = (message) => (el("status").textContent = message);
 const selected = () => connectors().find((c) => c.id === el("saved").value);
@@ -209,6 +211,7 @@ const trigger = el("menu-trigger");
 const settings = el("settings");
 const photos = el("cache-photos");
 const retryPhotos = el("retry-photos");
+let backup, loadThumbnails;
 let photoNamespace, preferenceRequest = 0;
 
 async function photoPreference(enabled) {
@@ -286,6 +289,7 @@ el("open-settings").onclick = () => {
     photos.checked = false;
     photoPreference();
     sound.checked = autoplaySound();
+    loadThumbnails?.();
     settings.showModal();
 };
 function leave(id) {
@@ -296,6 +300,8 @@ function leave(id) {
     verifyConnection = undefined;
     el("offline-lock").hidden = true;
     controller?.abort();
+    el("open-backup")?.remove();
+    backup = loadThumbnails = undefined;
     manager?.destroy();
     manager = null;
     active = null;
@@ -364,7 +370,7 @@ channel.onmessage = ({ data }) => {
                 });
     } else if (data.photoPreference && data.photoPreference === photoNamespace) {
         if (settings.open) photoPreference();
-    } else if (data.changed === active) refresh?.();
+    } else if (data.changed === active) { backup?.invalidate(); refresh?.(); }
 };
 el("switch").onclick = () => {
     showMenu(false);
@@ -477,6 +483,38 @@ el("connect").onsubmit = async (event) => {
         const data = library(config, pinned, attempt.signal, notice);
         photoNamespace = data.namespace;
         verifyConnection = () => pinned("library");
+        const ownerRequest = async (path, body, method) => {
+            attempt.signal.throwIfAborted();
+            try {
+                const result = await pinned(path, body && {
+                    ...body, catalogId: config.catalogId, generation: config.generation,
+                }, method);
+                attempt.signal.throwIfAborted();
+                return result;
+            } catch (error) {
+                if (!attempt.signal.aborted && (error.identity || [401,403].includes(error.status))) {
+                    lock();
+                    notice(error.message);
+                }
+                throw error;
+            }
+        };
+        loadThumbnails = thumbnailSettings(info.capabilities?.includes("thumbnail-settings") && ownerRequest, attempt.signal);
+        if (info.capabilities?.includes("phone-backup")) {
+            const openBackup = document.createElement("button");
+            openBackup.id = "open-backup";
+            openBackup.textContent = "Phone backup";
+            el("switch").before(openBackup);
+            backup = phoneBackup(config, data.namespace, ownerRequest, attempt.signal, () => {
+                channel.postMessage({ changed: config.id });
+                refresh?.();
+            }, (item) => manager.openBackup(data.backupRecord(item)));
+            openBackup.onclick = () => {
+                showMenu(false);
+                trigger.focus();
+                backup.open();
+            };
+        }
         const meter = usage(
             config,
             pinned,
@@ -601,7 +639,10 @@ el("connect").onsubmit = async (event) => {
                 if (navigator.onLine && (await manager.recover(data.resume)))
                     channel.postMessage({ changed: config.id });
                 if (attempt.signal.aborted) return;
-                await data.sync(display, meter.sync);
+                await data.sync(display, (records, sequence) => {
+                    meter.sync(records, sequence);
+                    if (!attempt.signal.aborted) backup?.reconcile(records, sequence);
+                });
                 if (resumeCleanup && !attempt.signal.aborted) {
                     resumeCleanup = false;
                     run();
@@ -739,7 +780,7 @@ setInterval(() => {
     if (!document.hidden) refresh?.();
 }, 60000);
 function updateBlocked() {
-    if (manager?.busy() || manager?.working()) return true;
+    if (backup?.busy() || settings.open || manager?.busy() || manager?.working()) return true;
     if (el("setup").hidden || el("connect").hidden) return false;
     return Boolean(
         el("open").disabled ||

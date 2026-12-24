@@ -1,0 +1,8 @@
+{
+    "missing": null,
+    "defaults": {"thumbnailSize":256,"thumbnailQuality":65,"previewSize":1024,"previewQuality":75},
+    "custom": {"thumbnailSize":192,"thumbnailQuality":60,"previewSize":800,"previewQuality":100},
+    "stale": {"thumbnailSize":96,"thumbnailQuality":1,"previewSize":400,"previewQuality":1},
+    "malformed": {"thumbnailSize":321,"previewQuality":80},
+    "slots": {"320":{"width":192,"height":96,"compression":"webp-v2-192-60"},"1280":{"width":800,"height":400,"compression":"webp-v2-800-100"}}
+}

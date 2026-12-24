@@ -1,3 +1,4 @@
+import { describeDate } from "./media-date.mjs";
 import { icon, mediaMenu } from "./manager-icons.mjs";
 import {
     overNativeControls,
@@ -671,6 +672,10 @@ export function edit(
                 box.blur();
             };
         const dateButton = form.querySelector("button");
+        const dateSummary = document.createElement("small");
+        dateSummary.className = "mg-date-summary";
+        dateSummary.textContent = describeDate(item);
+        dateButton.before(dateSummary);
         dateButton.onclick = () => {
             const input = field("date");
             const hide = !input.parentElement.hidden;

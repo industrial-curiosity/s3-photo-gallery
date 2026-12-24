@@ -1,3 +1,5 @@
+import { checkBackup } from "./browser-backup.mjs";
+import { checkPhoneMedia } from "./browser-phone-media.mjs";
 import { chromium } from "playwright";
 import { readFileSync, existsSync } from "node:fs";
 import { createServer } from "node:http";
@@ -429,6 +431,7 @@ async function checkInspection(browser) {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(base);
+    await checkPhoneMedia(page, "/v/" + tag + "/phone-media.mjs");
     await page.waitForSelector("#label");
     await page.evaluate(
         async ({ tone, clip }) => {
@@ -2741,7 +2744,7 @@ async function checkGallery(browser) {
     assert.equal(await hosted.title(), "Old Gallery");
     assert.equal(
         await hosted.evaluate(() => localStorage.getItem("gallery.trusted")),
-        "connector-deletion",
+        "connector-uploads",
     );
 
     const update = () =>
@@ -4859,12 +4862,20 @@ let browser;
 try {
     browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
     hostedMode = false;
-    if (!process.argv.includes("--zoom-only"))
+    if (!process.argv.includes("--zoom-only")) {
+        const phone = await browser.newContext({viewport:{width:390,height:844}});
+        await markTest(phone);
+        await checkBackup(phone,base);
+        console.log("Phone backup, settings and recovery passed");
+    }
+    if (!process.argv.includes("--zoom-only") && !process.argv.includes("--phone-only"))
         for (const width of [1280, 390]) await checkConnectorReset(browser, width);
-    await checkInspection(browser);
-    console.log("Photo and video inspection passed");
+    if (!process.argv.includes("--phone-only")) {
+        await checkInspection(browser);
+        console.log("Photo and video inspection passed");
+    }
     hostedMode = true;
-    if (!process.argv.includes("--zoom-only")) await checkGallery(browser);
+    if (!process.argv.includes("--zoom-only") && !process.argv.includes("--phone-only")) await checkGallery(browser);
 } finally {
     await browser?.close();
     server.closeAllConnections();

@@ -20,7 +20,50 @@ The stack test synthesizes all three topologies using synthetic settings. The be
 
 ## Prepare the owner account
 
-Use photo-copy’s v2 setup for a separate private bucket and table in one region. Use separate credentials that deny legacy writers. The gallery never provisions or converts your catalog. See the [producer contract](gallery-v2.md) for schema and readiness checks. Media without verified previews displays a placeholder.
+Use photo-copy’s v2 setup for a separate private bucket and table in one region. Use separate credentials that deny legacy writers. Alternatively, create an empty library with the gallery setup tool below. The gallery does not convert legacy catalogs. See the [producer contract](gallery-v2.md) for schema and readiness checks. Media without verified previews displays a placeholder.
+
+## Phone backup
+
+**Access and cost.** Each valid connector key can upload and change shared settings when `api.uploads` is true. Review trusted origins first. The publisher can read selected files and queue details and incur AWS charges. Stored versions, incomplete parts, transfer, verification reads, requests and compute can cost money. Video size is at the owner's discretion within device and service limits. A phone also uses storage, power and network data.
+
+**Existing library.** Add `"uploads": true` inside the existing `api` object in the private configuration file. Keep the bucket, table, library, prefix, generation and verifiers unchanged. Confirm the owner profile can call STS, check the bucket owner and describe and read the table. Follow the deployment steps below. Omitting the flag preserves browsing without upload routes.
+
+**New library.** Start in the repository root with the intended AWS profile active. Choose an unused file outside source control if gallery.local.json already exists. Run this local command.
+
+```sh
+npm run discover:api-config -- --new gallery.local.json
+```
+
+Enter a unique stack name, 12-digit account, region, library, prefix and comma-separated exact HTTPS origins. Keep the generated configuration and private key file together and private. When ready to deploy, run `npm run deploy:api -- gallery.local.json`. Review both stack changes. The tool creates retained versioned private storage and a protected on-demand table, checks Browse and conditionally initializes CONTROL. It needs permission to inspect CloudFormation and insert the initial row. It records generated names before deploying the API. If interrupted, rerun with the same file and profile. Investigate any binding conflict before continuing. Never reset CONTROL. Use `npm run connect:api -- gallery.local.json` to retrieve the endpoint and matching key file.
+
+**Direct transfers.** Review the managed CORS rule for the exact website origins. Enable GET, HEAD, PUT and Range, Content-Type and x-amz-checksum-sha256 request headers. Expose Accept-Ranges, Content-Length, Content-Range, ETag, x-amz-version-id and x-amz-checksum-sha256. Check earlier matching rules. Declining leaves manual configuration possible. Review readback before testing. Fresh storage aborts incomplete multipart uploads after seven days under the library's media/ and thumbnails/v1/ prefixes. On shared buckets review the impact on other writers before adding equivalent rules. Avoid expiration of completed objects. An interrupted initiation can leave untracked parts until lifecycle cleanup.
+
+**Updating an existing installation.** Deploy the owner API first, then publish the website and refresh the PWA. Older clients can still send offset-bearing capture dates. If a client tries to create an undated record, refresh and choose the same file to resume with the new date rules. Existing library entries stay unchanged. You can correct older undated entries individually.
+
+**Back up photos and videos**
+
+1. Publish the matching website release and connect to the library. Open **Library menu → Phone backup → Choose files**. The gallery checks only what you select. If a file cannot be read, save a local copy and choose it again. Choosing again replaces the current selection.
+2. Check the count and size, uncheck any files you want to skip and choose **Back up files**. Keep the window open. You can pause, cancel or retry beside each file. To resume later, reopen **Phone backup** and choose the same file if prompted.
+3. Look for **Backed up** or **Already backed up** beside the file. **View in gallery** opens that item even if filters hide it or an unknown capture date places it last. Close the viewer to return to the list.
+
+**Check the date.** The row shows the camera date when available. **Time zone unknown** preserves the recorded local clock reading. Otherwise the PWA estimates the date from other embedded metadata, a camera filename such as `IMG_20240406_134522.jpg`, or finally the file modification time. That last value could be the time of a download or export. If no usable time exists, enter the local date and time and choose **Use this date**. You can back up other files while one awaits a date.
+
+To correct a date after backup, choose **View in gallery → Exit fullscreen → Edit date**. Enter the date, time and offset, for example `2024-04-06T13:45:22+02:00`, and choose **Save**. Selecting the same file again preserves your correction.
+
+**Previous activity on this device** includes attempts that never finished. Choose the files again to check their current status. **Clear previous activity** removes local records. Browser storage can be evicted and the library can recover only jobs it received.
+
+For missing previews, check **Settings → Shared thumbnails** and retry on a device that can decode the file. Settings affect new work. Review saved values beside edits after a conflict and save again only to replace them.
+
+**Optional cleanup.** Choose **Free up space** while online. The guide automatically checks whether you can still open the stored files. Use **Check backups again** if you switch away and return. Inspect the original and compare all intended components manually. Keep unverified files, uncertain conversions, paired assets and missing originals. A phone may supply a smaller export. Deleting from Photos with iCloud or a synced Google Photos library can affect other devices and cloud copies. Use the device's own controls only for individually matched items. Avoid bulk free-space operations. Select again to recheck. The gallery cannot measure actual space freed.
+
+**Recovery and rollback.** Stop affected clients first. For a lost or revoked key use the deployment profile and the public 16-character key ID from the verifier map. The first command lists unfinished jobs and the second reconciles one. Substitute the actual identifiers. An unclaimed transfer is cancelled. A claimed completion can publish verified data, including after uploads have been disabled. Rerun until cleanup finishes. Investigate conflicts and retain any unmatched bytes. Never delete a lock by age.
+
+```sh
+node tools/recover-upload.mjs gallery.local.json KEY_ID
+node tools/recover-upload.mjs gallery.local.json KEY_ID OPERATION_ID
+```
+
+Remove a compromised verifier immediately and redeploy. Part links can work for five minutes but cannot publish. To roll back, disable uploads and redeploy, reconcile jobs using the owner profile and review removal of managed PUT CORS. Retain other bucket rules, objects, receipts and storage stacks. Older clients can browse. Use [isolated acceptance checks](local-verification.md#phone-backup-acceptance) before depending on any backup.
 
 ## Discover and deploy a library API
 

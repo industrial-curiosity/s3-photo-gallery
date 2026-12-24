@@ -618,10 +618,10 @@ export function mount(
             }
             return run;
         };
-    function open(index, full = false) {
-        const item = displayedRecords.get(ids[index]);
+    function open(index, full = false, directItem) {
+        const item = directItem ?? displayedRecords.get(ids[index]);
         if (!item) return;
-        const order = ids;
+        const order = directItem ? [] : ids;
         const navigate = (direction) => {
             const id = order[index + direction];
             if (!id) return null;
@@ -1560,6 +1560,9 @@ export function mount(
     document.addEventListener("keydown", keyboard);
     return {
         progress,
+        openBackup(item) {
+            open(-1, true, item);
+        },
         async recover(resume) {
             recovering = true;
             historyButtons();

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import "source-map-support/register";
-import { App, Tags } from "aws-cdk-lib";
+import { App, Tags, CfnOutput } from "aws-cdk-lib";
 import { resolve } from "node:path";
 import loadSensitiveJson from "./load-sensitive-json";
+import { StorageStack } from "../lib/storage-stack";
 import { CertificateStack } from "../lib/certificate-stack";
 import {
     S3PhotoGalleryStack,
@@ -10,6 +11,7 @@ import {
 } from "../lib/s3-photo-gallery-stack";
 
 interface StackConfig extends GalleryOptions {
+    storage?: boolean;
     description?: string;
     domainName?: string;
     subdomainNames?: string[];
@@ -32,6 +34,19 @@ for (const [name, config] of Object.entries(configs)) {
         isNakedDomainTarget,
     } = config;
     const options: GalleryOptions = { ...config };
+    if (config.storage === true) {
+        if (!config.api) throw Error("Storage requires an API binding");
+        const storageName = "S3PhotoGalleryStorage-" + name;
+        const storage = new StorageStack(
+            app,
+            storageName,
+            { env: { account, region } },
+            config.api,
+        );
+        Tags.of(storage).add("stack-name", storageName);
+        // The local setup tool records generated names after initializing CONTROL.
+        if (!config.api.bucket && !config.api.table) continue;
+    }
     if (domainName) {
         if (config.site) throw Error("Choose domainName or site for " + name);
         const domains = subdomainNames.map((sub) => sub + "." + domainName);
@@ -70,5 +85,7 @@ for (const [name, config] of Object.entries(configs)) {
         },
         options,
     );
+    if (config.storage === true && config.api)
+        new CfnOutput(stack, "CatalogId", { value: config.api.catalogId });
     Tags.of(stack).add("stack-name", stackName);
 }

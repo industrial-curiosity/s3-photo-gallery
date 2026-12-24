@@ -46,6 +46,7 @@
                 <p id="photo-status" role="status"></p>
                 <button id="retry-photos" type="button" hidden>Retry</button>
             </section>
+            <section class="preferences" id="thumbnail-settings" hidden></section>
             <h3>General settings</h3>
             <label><input type="checkbox" id="autoplay-sound" autofocus /> Autoplay videos with sound</label>
             <div id="sound-status" role="status"></div>
@@ -59,6 +60,24 @@
                 </div>
             </section>
             <form method="dialog"><button>Close</button></form>
+        </dialog>
+        <dialog id="backup" aria-labelledby="backup-title">
+            <form method="dialog"><button>Close</button></form>
+            <h2 id="backup-title">Phone backup</h2>
+            <input hidden type="file" id="backup-picker" multiple accept="image/*,video/*,.heic,.heif,.mov" aria-label="Select photos and videos" />
+            <div id="backup-controls">
+                <p id="backup-status" role="status"></p>
+                <button id="backup-choose" disabled>Choose files</button>
+                <button id="backup-submit" disabled>Back up files</button>
+                <small id="backup-cost"></small>
+            </div>
+            <p id="backup-warning" role="alert"></p>
+            <div id="backup-actions"></div>
+            <div id="backup-list"></div>
+            <details id="backup-history">
+                <summary>Previous activity on this device</summary>
+                <div id="backup-past"></div>
+            </details>
         </dialog>
         <dialog id="offline" aria-labelledby="offline-title">
             <h2 id="offline-title">Offline</h2>
@@ -92,6 +111,9 @@
                         keys, cached photos and connected libraries. Your connector
                         key also lets the publisher permanently delete photos
                         and videos from Trash, including all stored versions.
+                        On upload-enabled libraries the publisher can access selected
+                        files and queue details, change thumbnail settings and make
+                        uploads that incur AWS charges.
                     </p>
                     <button id="accept">
                         I understand and trust this site

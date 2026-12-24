@@ -47,7 +47,23 @@ The gallery SHALL coordinate publication with the shared writer lock, v2 catalog
 - **WHEN** the supplied original is verified but a preview fails
 - **THEN** the original becomes available to another connected device with a retryable placeholder and repair can complete without rewriting it
 
-#### Scenario: Metadata is incomplete
+### Requirement: Dated backup publication
 
-- **WHEN** a newly published file lacks a reliable capture date
-- **THEN** its original filename is retained, its initial editable title derives from that filename and its date remains unknown without substituting upload time
+Every original newly published through PWA backup SHALL have a valid, non-placeholder timestamp and a recorded source. The catalog SHALL retain the original filename and derive the initial editable title from it. Timestamp selection SHALL leave original bytes and content identity unchanged.
+
+#### Scenario: A new original is published
+
+- **WHEN** a backup is published with a resolved timestamp
+- **THEN** its stored date, Browse ordering, date filters and synchronized gallery views use the same timestamp, preserving the recorded day, precision and any explicit offset
+- **AND** a second device can distinguish capture metadata, estimates and manual dates
+
+#### Scenario: An invalid date reaches the API
+
+- **WHEN** a client attempts to publish a new original with a missing, malformed or unknown sentinel timestamp
+- **THEN** the API prevents undated publication and reports how to supply a valid date without losing previously verified bytes
+
+#### Scenario: Existing dates and edits survive
+
+- **WHEN** an existing item is matched, restored, edited in an unrelated field or given a new preview
+- **THEN** its date and source remain unchanged, including any manual correction
+- **AND** legacy undated records remain readable without an automatic bulk rewrite

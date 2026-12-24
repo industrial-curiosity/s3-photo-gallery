@@ -87,6 +87,23 @@ try {
         site: { site: {} },
         api: { api: { ...api, origins: ["https://photos.example.org"] } },
         combined: { site: {}, api },
+        enabled: {
+            api: {
+                ...api,
+                uploads: true,
+                origins: ["https://photos.example.org"],
+            },
+        },
+        fresh: {
+            account,
+            region: "us-east-1",
+            storage: true,
+            api: {
+                ...api,
+                uploads: true,
+                origins: ["https://photos.example.org"],
+            },
+        },
     };
     const publisher = JSON.parse(
         readFileSync("lib/stacks.json", "utf8").replaceAll(
@@ -258,10 +275,72 @@ try {
     assert.equal(properties(site, "AWS::ApiGatewayV2::Api").length, 0);
     assert.equal(site.Outputs.SiteOrigin.Value, "https://" + domain);
     console.log("Publisher certificate, DNS and website passed");
+    const freshStorage = "S3PhotoGalleryStorage-fresh.template.json";
+    assert.deepEqual(
+        readdirSync(dir + "/out").filter(
+            (file) =>
+                file.startsWith("S3PhotoGalleryStorage-") &&
+                file.endsWith(".template.json"),
+        ),
+        [freshStorage],
+    );
+    const storage = JSON.parse(readFileSync(join(dir, "out", freshStorage)));
+    const retained = Object.values(storage.Resources).filter(
+        (r) => r.Type !== "AWS::CDK::Metadata",
+    );
+    assert.equal(retained.length, 2);
+    for (const resource of retained) {
+        assert.equal(resource.DeletionPolicy, "Retain");
+        assert.equal(resource.UpdateReplacePolicy, "Retain");
+    }
+    const [bucket] = properties(storage, "AWS::S3::Bucket");
+    assert.equal(bucket.BucketName, undefined);
+    assert.equal(bucket.VersioningConfiguration.Status, "Enabled");
+    assert.equal(
+        bucket.BucketEncryption.ServerSideEncryptionConfiguration[0]
+            .ServerSideEncryptionByDefault.SSEAlgorithm,
+        "AES256",
+    );
+    assert.deepEqual(bucket.PublicAccessBlockConfiguration, {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+    });
+    assert.deepEqual(
+        bucket.LifecycleConfiguration.Rules,
+        ["media/", "thumbnails/v1/"].map((path) => ({
+            Prefix: "photo-copy/personal/" + path,
+            Status: "Enabled",
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 },
+        })),
+    );
+    const [table] = properties(storage, "AWS::DynamoDB::GlobalTable");
+    assert.equal(table.TableName, undefined);
+    assert.equal(table.BillingMode, "PAY_PER_REQUEST");
+    assert.deepEqual(
+        table.Replicas.map((r) => [r.Region, r.DeletionProtectionEnabled]),
+        [["us-east-1", true]],
+    );
+    assert.deepEqual(table.KeySchema, keySchema("PK", "SK"));
+    assert.deepEqual(
+        table.GlobalSecondaryIndexes.map((i) => [
+            i.IndexName,
+            i.KeySchema,
+            i.Projection,
+        ]),
+        [
+            [
+                "Browse",
+                keySchema("browsePK", "browseSK"),
+                { ProjectionType: "KEYS_ONLY" },
+            ],
+        ],
+    );
+    assert.equal(storage.Outputs.CatalogId.Value, api.catalogId);
+    assert.equal(storage.Outputs.LibraryRoot.Value, "photo-copy/personal/");
     for (const [name, options] of Object.entries(stacks)) {
-        const file = readdirSync(dir + "/out").find((f) =>
-            f.endsWith("-" + name + ".template.json"),
-        );
+        const file = "S3PhotoGalleryStack-" + name + ".template.json";
         const template = JSON.parse(readFileSync(dir + "/out/" + file));
         const types = Object.values(template.Resources).map((r) => r.Type);
         assert.equal(types.includes("AWS::ApiGatewayV2::Api"), !!options.api);
@@ -270,6 +349,8 @@ try {
             !!options.site,
         );
         assert(!types.includes("AWS::DynamoDB::Table"));
+        assert(!types.includes("AWS::DynamoDB::GlobalTable"));
+        if (!options.site) assert(!types.includes("AWS::S3::Bucket"));
         if (options.site) verifyRetention(template);
         else assert(!JSON.stringify(template).includes("WebsiteRelease"));
         if (options.api) {
@@ -322,12 +403,30 @@ try {
                         r.Action === "s3:ListBucket" &&
                         JSON.stringify(r.Resource).includes(api.bucket),
                 );
-            assert.equal(listings.length, 1);
+            const enabled = options.api.uploads === true;
+            const service = resources.find(
+                (r) =>
+                    r.Type === "AWS::Lambda::Function" &&
+                    r.Properties.Environment?.Variables?.TABLE,
+            );
+            assert.equal(
+                service.Properties.Environment.Variables.UPLOADS,
+                enabled ? "true" : undefined,
+            );
+            assert.equal(listings.length, enabled ? 2 : 1);
+            listings.sort(
+                (a, b) =>
+                    Number(Boolean(a.Condition.StringLike)) -
+                    Number(Boolean(b.Condition.StringLike)),
+            );
+            const configKey =
+                "photo-copy/personal/configuration/thumbnails.json";
             assert.deepEqual(listings[0].Condition, {
                 StringEquals: {
                     "s3:prefix": [
                         "photo-copy/personal/media/",
                         "photo-copy/personal/thumbnails/v1/",
+                        ...(enabled ? [configKey] : []),
                     ],
                 },
             });
@@ -370,7 +469,7 @@ try {
                 (r) => r.Action === "s3:ListBucketVersions",
             );
             const deletes = grants.filter(
-                (r) => r.Action === "s3:DeleteObjectVersion",
+                (r) => [r.Action].flat().includes("s3:DeleteObjectVersion"),
             );
             assert.equal(versions.length, 1);
             assert.equal(deletes.length, versions.length);
@@ -388,6 +487,34 @@ try {
                 "thumbnails/v1/*/320.webp",
                 "thumbnails/v1/*/1280.webp",
             ];
+            const writes = grants.filter((r) =>
+                [r.Action].flat().includes("s3:PutObject"),
+            );
+            assert.equal(writes.length, enabled ? 2 : 0);
+            if (enabled) {
+                const multipart = writes.find((r) =>
+                    r.Action.includes("s3:AbortMultipartUpload"),
+                );
+                assert(
+                    multipart.Action.includes("s3:ListMultipartUploadParts"),
+                );
+                assert(multipart.Action.includes("s3:GetObjectAttributes"));
+                assert.deepEqual(multipart.Resource, deletes[0].Resource);
+                const settings = writes.find((r) => r !== multipart);
+                assert.deepEqual(settings.Action, [
+                    "s3:GetObject",
+                    "s3:PutObject",
+                ]);
+                assert(
+                    JSON.stringify(settings.Resource).includes(
+                        "gallery-test/" + configKey + '"',
+                    ),
+                );
+                assert.deepEqual(
+                    listings[1].Condition.StringLike["s3:prefix"],
+                    paths.map((path) => "photo-copy/personal/" + path),
+                );
+            }
             assert.equal(deletes[0].Resource.length, paths.length);
             for (const path of paths)
                 assert(

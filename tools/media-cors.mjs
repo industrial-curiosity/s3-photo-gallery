@@ -18,18 +18,29 @@ export async function configureMediaCors(stack, config, ask) {
     )
         throw Error("Require exact HTTPS origins");
 
+    const readHeaders = ["Range"];
+    const readResponses = [
+        "Accept-Ranges",
+        "Content-Length",
+        "Content-Range",
+        "ETag",
+    ];
+    const putHeaders = ["Content-Type", "x-amz-checksum-sha256"];
+    const putResponses = ["ETag", "x-amz-checksum-sha256", "x-amz-version-id"];
     const rule = {
         ID: stack,
         AllowedOrigins: [...new Set(origins)],
         AllowedMethods: ["GET", "HEAD"],
-        AllowedHeaders: ["Range"],
-        ExposeHeaders: [
-            "Accept-Ranges",
-            "Content-Length",
-            "Content-Range",
-            "ETag",
-        ],
+        AllowedHeaders: [...readHeaders],
+        ExposeHeaders: [...readResponses],
     };
+
+    if (config.api.uploads === true) {
+        readResponses.push("x-amz-version-id");
+        rule.AllowedMethods.push("PUT");
+        rule.AllowedHeaders.push(...putHeaders);
+        rule.ExposeHeaders = [...new Set([...readResponses, ...putResponses])];
+    }
 
     function request(operation, ...args) {
         const result = spawnSync(
@@ -82,12 +93,18 @@ export async function configureMediaCors(stack, config, ask) {
                         matchesOrigin(pattern, origin),
                     ),
             );
+            const headers = method === "PUT" ? putHeaders : readHeaders;
+            const responses = method === "PUT" ? putResponses : readResponses;
             return (
                 first?.AllowedOrigins.includes(origin) &&
-                first.AllowedHeaders?.some(
-                    (h) => h.toLowerCase() === "range" || h === "*",
+                headers.every((header) =>
+                    first.AllowedHeaders?.some(
+                        (h) =>
+                            h.toLowerCase() === header.toLowerCase() ||
+                            h === "*",
+                    ),
                 ) &&
-                rule.ExposeHeaders.every((h) =>
+                responses.every((h) =>
                     first.ExposeHeaders?.some(
                         (v) => v.toLowerCase() === h.toLowerCase(),
                     ),
@@ -110,7 +127,9 @@ export async function configureMediaCors(stack, config, ask) {
     const answer = await ask("Apply this S3 CORS change? [y/N] ", "n");
     if (!/^y(es)?$/i.test(answer)) {
         console.warn(
-            "Media bucket unchanged. Previews and originals may be unavailable. Rerun deploy:api or configure CORS manually.",
+            config.api.uploads
+                ? "Media bucket unchanged. Phone backup transfers may be unavailable. Check PUT, checksum and response headers manually or rerun deploy:api."
+                : "Media bucket unchanged. Previews and originals may be unavailable. Rerun deploy:api or configure CORS manually.",
         );
         return;
     }

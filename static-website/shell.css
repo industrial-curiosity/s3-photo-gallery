@@ -352,3 +352,71 @@ body:has(#gallery:not([hidden])) #status {
 @media (max-width: 420px) {
     #settings section div { flex-direction: column; }
 }
+
+#thumbnail-settings fieldset {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    gap: 0.75rem;
+    border: none;
+    padding: 0;
+    text-align: left;
+}
+#thumbnail-settings input {
+    display: block;
+    width: 100%;
+    margin: 4px 0;
+    border: 1px solid #9fb2ac;
+    border-radius: 6px;
+    padding: 9px;
+    font: 16px system-ui;
+}
+#backup {
+    width: min(44rem, 96vw);
+    max-height: 92dvh;
+    color: inherit;
+    background: #fffefa;
+    border: 1px solid #b9c5bd;
+    border-radius: 16px;
+    padding: clamp(16px, 3vw, 28px);
+    overflow-wrap: anywhere;
+}
+#backup::backdrop { background: #192f3066; }
+#backup form { float: right; }
+#backup h2 { margin: 0; font: 28px Georgia, serif; }
+#backup-controls { clear: both; background: #fffefa; padding: 8px 0; }
+#backup :is(button,a) {
+    display: inline-block;
+    font: inherit;
+    color: #125953;
+    background: #ebf3ee;
+    border-radius: 8px;
+    border: 1px solid #c3d5cc;
+    padding: 9px 12px;
+    margin: 3px 4px 3px 0;
+    cursor: pointer;
+}
+#backup #backup-submit:enabled, #backup #backup-choose.primary {
+    color: white;
+    background: #125953;
+}
+#backup-warning:not(:empty) { background: #ffedcc; padding: 10px; }
+#backup article { border-top: 1px solid #dedfd8; padding: 12px 0; clear: both; }
+#backup article p { margin: 4px 0; }
+#backup article img { float: right; margin-left: 8px; width: 64px; height: 64px; object-fit: contain; }
+
+#backup button:disabled { background: #f3f3ef; color: #656961; cursor: default; }
+#backup button:enabled:hover { text-decoration: underline; }
+#backup-status { margin: 6px 0; }
+#backup-cost:not(:empty) { display: block; margin: 6px 0; }
+#backup article { display: flow-root; }
+#backup article small { display: block; color: #52615d; }
+#backup article b { display: block; margin: 6px 0; color: #125953; }
+#backup article label { display: block; padding: 9px 0; cursor: pointer; }
+#backup input[type=checkbox] { accent-color: #125953; width: 18px; height: 18px; vertical-align: middle; }
+#backup summary { cursor: pointer; padding: 12px 0; }
+#backup-actions:not(:empty) { margin-bottom: 12px; }
+#backup-actions p { margin: 6px 0; }
+@media (min-height: 640px) {
+    #backup-controls { position: sticky; top: 0; z-index: 1; }
+}
+#backup input[type=datetime-local] { max-width: 100%; box-sizing: border-box; font: inherit; padding: 6px; }

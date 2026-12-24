@@ -15,7 +15,8 @@ import {
 } from "aws-cdk-lib/aws-apigatewayv2-authorizers";
 import { SiteOptions, website } from "./static-website";
 
-interface Binding {
+export interface Binding {
+    uploads?: boolean;
     bucket: string;
     table: string;
     library: string;
@@ -73,6 +74,8 @@ export class S3PhotoGalleryStack extends Stack {
             ![bucket, table, library, catalogId, generation, prefix].every(
                 (v) => typeof v === "string" && v.length,
             ) ||
+            (binding.uploads !== undefined &&
+                typeof binding.uploads !== "boolean") ||
             !/^[-a-z0-9.]{3,63}$/.test(bucket) ||
             !/^[-a-zA-Z0-9_.]{3,255}$/.test(table) ||
             !/^[-a-zA-Z0-9_.]+$/.test(library) ||
@@ -113,6 +116,7 @@ export class S3PhotoGalleryStack extends Stack {
                 LIBRARY: library,
                 CATALOG_ID: catalogId,
                 GENERATION: generation,
+                ...(binding.uploads ? { UPLOADS: "true" } : {}),
             },
         });
         const arn = this.formatArn({
@@ -172,23 +176,61 @@ export class S3PhotoGalleryStack extends Stack {
                 },
             }),
         );
+        const mediaKeys = [
+            paths[0] + "*",
+            ...["320", "1280"].map(
+                (width) => paths[1] + "*/" + width + ".webp",
+            ),
+        ];
+        const mediaResources = mediaKeys.map((key) => bucketArn + "/" + key);
         service.addToRolePolicy(
             new PolicyStatement({
                 actions: ["s3:DeleteObjectVersion"],
-                resources: [
-                    bucketArn + "/" + paths[0] + "*",
-                    ...["320", "1280"].map(
-                        (width) =>
-                            bucketArn + "/" + paths[1] + "*/" + width + ".webp",
-                    ),
-                ],
+                resources: mediaResources,
             }),
         );
+        const settings =
+            prefix + "/" + library + "/configuration/thumbnails.json";
+        if (binding.uploads) {
+            service.addToRolePolicy(
+                new PolicyStatement({
+                    actions: [
+                        "s3:PutObject",
+                        "s3:ListMultipartUploadParts",
+                        "s3:AbortMultipartUpload",
+                        "s3:GetObjectVersion",
+                        "s3:GetObjectAttributes",
+                    ],
+                    resources: mediaResources,
+                }),
+            );
+            service.addToRolePolicy(
+                new PolicyStatement({
+                    actions: ["s3:GetObject", "s3:PutObject"],
+                    resources: [bucketArn + "/" + settings],
+                }),
+            );
+            service.addToRolePolicy(
+                new PolicyStatement({
+                    actions: ["s3:ListBucket"],
+                    resources: [bucketArn],
+                    conditions: {
+                        StringLike: { "s3:prefix": mediaKeys },
+                    },
+                }),
+            );
+        }
         service.addToRolePolicy(
             new PolicyStatement({
                 actions: ["s3:ListBucket"],
                 resources: [bucketArn],
-                conditions: { StringEquals: { "s3:prefix": paths } },
+                conditions: {
+                    StringEquals: {
+                        "s3:prefix": binding.uploads
+                            ? [...paths, settings]
+                            : paths,
+                    },
+                },
             }),
         );
         service.addToRolePolicy(

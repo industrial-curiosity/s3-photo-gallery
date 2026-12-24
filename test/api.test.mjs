@@ -334,7 +334,11 @@ test("ordinary connectors can start and recover purges across key rotation", asy
         const auth = await authorize({
             headers: { authorization: "Bearer " + id + "." + secret },
         });
-        if (!auth.isAuthorized) return { status: 403 };
+        if (!auth.isAuthorized) {
+            assert.deepEqual(auth, { isAuthorized: false });
+            return { status: 403 };
+        }
+        assert.deepEqual(auth, { isAuthorized: true, context: { keyId: id } });
         return api.call(path, {}, body);
     };
     activate(original);

@@ -11,9 +11,13 @@ context: |
   Each owner API binds one library. Multiple connectors stay on the device.
   Use a Lambda authorizer with owner-generated keys. Keep originals private
   and immutable. Serve media directly from S3 with short-lived signed URLs.
-  Coordinate photo-copy changes through handover documents only. The producer
-  owns provisioning, ingestion and thumbnails. Use an isolated v2 DynamoDB
-  table and keep legacy writers out. Target 50,000 items from first release.
+  Coordinate photo-copy changes through handover documents only. Allow optional
+  standalone storage, phone uploads and on-device previews. Share per-library
+  thumbnail settings with photo-copy. Keep uploads disabled by default.
+  Use an isolated v2 DynamoDB table and keep legacy writers out.
+  Require a timestamp on new PWA backups. Preserve local clock readings and
+  mark estimates. File modification time is the last automatic fallback.
+  Target 50,000 items from first release.
   Keep source identities, migration approval and UNSET local to photo-copy.
   Gallery Trash is independent. Union verified albums for identical files.
   Filter by original capture day and sort by UTC instant. Preserve extensions,

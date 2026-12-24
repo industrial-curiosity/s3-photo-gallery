@@ -50,19 +50,71 @@ export function validDay(day) {
     );
 }
 
-export function instant(date) {
+function parseInstant(date) {
     const match =
         typeof date === "string" &&
         /^(.{10})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,9}))?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
             date,
         );
-    requireInput(
-        match && validDay(match[1]),
-        "Use a valid capture date with an offset.",
-    );
+    if (!match || !validDay(match[1])) return;
     const utc = new Date(date).toISOString();
-    requireInput(utc.length === 24 && utc >= "0001");
+    if (utc.length !== 24 || utc < "0001") return;
     return utc.slice(0, 20) + (match[2] ?? "").padEnd(9, "0") + "Z";
+}
+
+export function instant(date) {
+    const normalized = parseInstant(date);
+    requireInput(normalized, "Use a valid capture date with an offset.");
+    return normalized;
+}
+
+function validDateSource(date, source, offsetUnknown) {
+    return (
+        ["capture", "embedded", "filename", "modified", "manual"].includes(
+            source,
+        ) &&
+        typeof offsetUnknown === "boolean" &&
+        (!offsetUnknown || (date.endsWith("Z") && source !== "modified"))
+    );
+}
+
+export function backupDate({ date, dateSource, offsetUnknown }) {
+    // Earlier phone clients only supplied offset-bearing capture metadata.
+    if (dateSource === undefined && offsetUnknown === undefined) {
+        dateSource = "capture";
+        offsetUnknown = false;
+    }
+    const normalized = parseInstant(date);
+    if (
+        normalized &&
+        normalized !== zero &&
+        validDateSource(date, dateSource, offsetUnknown)
+    )
+        return { date, dateSource, offsetUnknown };
+}
+
+export function requireBackupDate(input) {
+    const resolved = backupDate(input);
+    requireInput(
+        resolved,
+        "Refresh the gallery and reselect the file or enter a valid date and time to resume backup.",
+    );
+    return resolved;
+}
+
+function dateDetails(row, date, origin) {
+    const details = row.backupDate?.M;
+    const dateSource = details?.dateSource?.S;
+    const offsetUnknown = details?.offsetUnknown?.BOOL;
+    // A different writer may change date or origin while preserving extensions.
+    if (
+        details?.date?.S === date &&
+        validDateSource(date, dateSource, offsetUnknown) &&
+        origin === (dateSource === "manual" ? "manual" : "recovered")
+    )
+        return { dateSource, offsetUnknown };
+    if (origin === "manual")
+        return { dateSource: "manual", offsetUnknown: false };
 }
 
 function text(value, bytes) {
@@ -259,6 +311,7 @@ export function decode(row, config) {
         sequence,
         cloudTrashed,
         dateOrigin,
+        ...dateDetails(row, date, dateOrigin),
         payloadHash,
         ...editable,
         albums: albumUnion(row.albums && unpack(row.albums)),
@@ -277,7 +330,7 @@ export function applyPatch(row, patch, revision, sequence, pk) {
         ...changes
     } = patch;
     Object.assign(data, changes, { revision });
-    return {
+    const updated = {
         ...row,
         data: { S: JSON.stringify(data) },
         revision: { S: revision },
@@ -287,4 +340,6 @@ export function applyPatch(row, patch, revision, sequence, pk) {
         browseSK: { S: instant(data.date) + "#" + data.id },
         ...(changes.date ? { dateOrigin: { S: dateOrigin } } : {}),
     };
+    if (changes.date) delete updated.backupDate;
+    return updated;
 }

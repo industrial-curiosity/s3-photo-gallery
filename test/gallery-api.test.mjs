@@ -35,6 +35,7 @@ function fixture(t) {
         "connector.mjs",
         "gallery-api.mjs",
         "media-cors.mjs",
+        "library-setup.mjs",
         "key.mjs",
     ])
         copyFileSync("tools/" + file, join(cwd, "tools", file));
@@ -49,6 +50,11 @@ function fixture(t) {
         join(cwd, "aws"),
         `#!/usr/bin/env node
 const args=process.argv.slice(2);
+if (["sts","dynamodb"].includes(args[0]) || args[1]==="head-bucket" || args[0]==="cloudformation"&&!args.includes("--query")){
+    const setup = ${mockSetup.toString()};
+    console.log(JSON.stringify(setup(require("node:fs"),args,process.env.FAIL_STEP)));
+    process.exit(0);
+}
 if(args[0]==="s3api"){
     const fs=require("node:fs");
     const option=name=>args[args.indexOf(name)+1];
@@ -315,4 +321,256 @@ test("manual GET and HEAD rules work alongside unrelated wildcard origins", (t) 
     save();
     assert.match(deploy("n").stdout, /Apply this/);
     assert.equal(read("s3"), "get-bucket-cors get-bucket-cors ");
+});
+
+// Embedded in the isolated AWS CLI fixture.
+function mockSetup(fs, args, fail) {
+    const [service, operation] = args;
+    const option = (name) => args[args.indexOf(name) + 1];
+    const read = (file) => fs.readFileSync(file, "utf8");
+    const { api } = JSON.parse(read("gallery.local.json")).home;
+    const account = "000000000000";
+    const table = "test-table";
+    const bucket = "test-media";
+    fs.appendFileSync("setup", operation + " ");
+    if (service === "sts")
+        return { Account: fail === "account" ? "111111111111" : account };
+    if (service === "cloudformation") {
+        const stack = option("--stack-name");
+        const deployed = read("calls").includes('"deploy","' + stack + '"');
+        if (!deployed && fail !== "collision") {
+            console.error("(ValidationError) Stack does not exist");
+            process.exit(1);
+        }
+        return {
+            Stacks: [
+                {
+                    StackName: stack,
+                    StackId:
+                        "arn:aws:cloudformation:eu-west-1:" +
+                        account +
+                        ":stack/" +
+                        stack +
+                        "/id",
+                    StackStatus: "CREATE_COMPLETE",
+                    Outputs: Object.entries({
+                        Bucket: bucket,
+                        Table: table,
+                        CatalogId:
+                            fail === "storage" ? "another" : api.catalogId,
+                        LibraryRoot: "photos/home/",
+                    }).map(([OutputKey, OutputValue]) => ({
+                        OutputKey,
+                        OutputValue,
+                    })),
+                },
+            ],
+        };
+    }
+    if (service === "s3api") {
+        if (
+            option("--bucket") !== bucket ||
+            option("--expected-bucket-owner") !== account
+        )
+            process.exit(2);
+        return {};
+    }
+    if (option("--table-name") !== table) process.exit(2);
+    const schema = (hash, range) => [
+        { KeyType: "HASH", AttributeName: hash },
+        { KeyType: "RANGE", AttributeName: range },
+    ];
+    if (operation === "describe-table")
+        return {
+            Table: {
+                TableStatus: "ACTIVE",
+                TableArn:
+                    "arn:aws:dynamodb:eu-west-1:" + account + ":table/" + table,
+                KeySchema: schema("PK", "SK"),
+                AttributeDefinitions: ["PK", "SK", "browsePK", "browseSK"].map(
+                    (AttributeName) => ({ AttributeName, AttributeType: "S" }),
+                ),
+                GlobalSecondaryIndexes: [
+                    {
+                        IndexName: "Browse",
+                        IndexStatus: fail === "index" ? "CREATING" : "ACTIVE",
+                        Projection: { ProjectionType: "KEYS_ONLY" },
+                        KeySchema: schema("browsePK", "browseSK"),
+                    },
+                ],
+            },
+        };
+    if (operation === "put-item") {
+        if (option("--condition-expression") !== "attribute_not_exists(PK)")
+            process.exit(3);
+        fs.writeFileSync("control", option("--item"), { flag: "wx" });
+        if (fail === "interrupted") process.exit(4);
+        if (fail === "concurrent") {
+            console.error("(ConditionalCheckFailedException)");
+            process.exit(1);
+        }
+        return {};
+    }
+    if (operation === "get-item" && args.includes("--consistent-read")) {
+        const key = JSON.parse(option("--key"));
+        if (key.PK.S !== "LIBRARY#home" || key.SK.S !== "CONTROL")
+            process.exit(3);
+        return fs.existsSync("control")
+            ? { Item: JSON.parse(read("control")) }
+            : {};
+    }
+    process.exit(2);
+}
+
+const configFile = "gallery.local.json";
+const freshInput =
+    "home\n000000000000\neu-west-1\nhome\nphotos\nhttps://example.org\n";
+test("standalone setup refuses foreign targets, recovers interrupted initialization and never replaces CONTROL", (t) => {
+    const { cwd, read, run } = fixture(t);
+    const create = run("discover:api-config", ["--new"], freshInput);
+    assert.equal(create.status, 0, create.stderr);
+    const pending = JSON.parse(read(configFile)).home;
+    assert.equal(pending.storage, true);
+    assert.equal(pending.api.uploads, true);
+    assert.equal(pending.api.bucket, undefined);
+    assert.notEqual(
+        run("discover:api-config", ["--new"], freshInput).status,
+        0,
+    );
+    const deploy = (fail) => run("deploy:api", [configFile], "y\n", fail);
+    for (const [failure, reason] of [
+        ["account", /Wrong AWS account/],
+        ["collision", /name already in use/],
+        ["index", /Browse index/],
+        ["storage", /binding mismatch/],
+    ]) {
+        const result = deploy(failure);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, reason);
+        assert.doesNotMatch(read("setup"), /put-item/);
+        assert.doesNotMatch(read("calls"), /deploy","S3PhotoGalleryStack-/);
+    }
+    assert.notEqual(deploy("interrupted").status, 0);
+    const seed = JSON.parse(read("control"));
+    assert.deepEqual(seed, {
+        PK: { S: "LIBRARY#home" },
+        SK: { S: "CONTROL" },
+        catalogId: { S: pending.api.catalogId },
+        generation: { N: "1" },
+        sequence: { N: "0" },
+        schemaVersion: { N: "2" },
+        state: { S: "ready" },
+    });
+    const resumed = deploy();
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.deepEqual(JSON.parse(read(configFile)).home.api, {
+        ...pending.api,
+        bucket: api.bucket,
+        table: api.table,
+    });
+    assert.match(resumed.stdout, /API endpoint/);
+    seed.sequence.N = "9007199254740993";
+    writeFileSync(join(cwd, "control"), JSON.stringify(seed));
+    const retry = deploy();
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(JSON.parse(read("control")), seed);
+    seed.catalogId.S = "another";
+    writeFileSync(join(cwd, "control"), JSON.stringify(seed));
+    assert.match(deploy().stderr, /CONTROL/);
+    assert.equal(read("setup").match(/put-item/g).length, 1);
+    assert.equal(readdirSync(cwd).filter((f) => f.endsWith(".key")).length, 1);
+});
+
+test("standalone setup rechecks the winning catalog after concurrent initialization", (t) => {
+    const { run, read } = fixture(t);
+    assert.equal(run("discover:api-config", ["--new"], freshInput).status, 0);
+    const result = run("deploy:api", [configFile], "y\n", "concurrent");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(read("setup"), /get-item put-item get-item/);
+});
+
+test("enabling uploads on a shared catalog preserves keys and unrelated CORS rules through refusal, race and readback", (t) => {
+    const { cwd, deploy, read } = deployment(t);
+    const config = JSON.parse(read(configFile));
+    config.home.api.uploads = true;
+    writeFileSync(join(cwd, configFile), JSON.stringify(config));
+    assert.match(deploy().stderr, /CONTROL/);
+    assert.doesNotMatch(read("setup"), /put-item/);
+    writeFileSync(
+        join(cwd, "control"),
+        JSON.stringify({
+            catalogId: { S: api.catalogId },
+            generation: { N: api.generation },
+            sequence: { N: "27" },
+            state: { S: "ready" },
+            schemaVersion: { N: "2" },
+        }),
+    );
+    const other = {
+        ID: "other",
+        AllowedMethods: ["PUT"],
+        AllowedOrigins: ["https://other.org"],
+    };
+    writeFileSync(join(cwd, "cors"), JSON.stringify({ CORSRules: [other] }));
+    assert.match(deploy("n").stderr, /Phone backup transfers/);
+    writeFileSync(join(cwd, "s3"), "");
+    assert.match(deploy("y", "race").stderr, /changed during approval/);
+    assert.deepEqual(JSON.parse(read("cors")).CORSRules, [other]);
+    const result = deploy();
+    assert.equal(result.status, 0, result.stderr);
+    const [rule, unrelated] = JSON.parse(read("cors")).CORSRules;
+    assert.deepEqual(unrelated, other);
+    assert.deepEqual(rule.AllowedOrigins, api.origins);
+    assert.deepEqual(rule.AllowedMethods, ["GET", "HEAD", "PUT"]);
+    assert.deepEqual(rule.AllowedHeaders, [
+        "Range",
+        "Content-Type",
+        "x-amz-checksum-sha256",
+    ]);
+    for (const header of [
+        "ETag",
+        "x-amz-checksum-sha256",
+        "x-amz-version-id",
+        "Content-Range",
+    ])
+        assert(rule.ExposeHeaders.includes(header));
+    assert.deepEqual(JSON.parse(read(configFile)), config);
+    assert.doesNotMatch(read("calls"), /GalleryStorage/);
+    const manualRules = [
+        {
+            AllowedOrigins: api.origins,
+            AllowedMethods: ["GET", "HEAD"],
+            AllowedHeaders: ["Range"],
+            ExposeHeaders: [
+                "Accept-Ranges",
+                "Content-Length",
+                "Content-Range",
+                "ETag",
+                "x-amz-version-id",
+            ],
+        },
+        {
+            AllowedOrigins: api.origins,
+            AllowedMethods: ["PUT"],
+            AllowedHeaders: ["Content-Type", "x-amz-checksum-sha256"],
+            ExposeHeaders: [
+                "ETag",
+                "x-amz-checksum-sha256",
+                "x-amz-version-id",
+            ],
+        },
+    ];
+    writeFileSync(
+        join(cwd, "cors"),
+        JSON.stringify({ CORSRules: manualRules }),
+    );
+    const manual = deploy("n");
+    assert.equal(manual.status, 0, manual.stderr);
+    assert.match(manual.stdout, /Verified media bucket CORS/);
+    manualRules[1].AllowedHeaders.pop();
+    writeFileSync(
+        join(cwd, "cors"),
+        JSON.stringify({ CORSRules: manualRules }),
+    );
+    assert.match(deploy("n").stderr, /Phone backup transfers/);
 });

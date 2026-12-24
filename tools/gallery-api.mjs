@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { prepareLibrary } from "./library-setup.mjs";
 import { createInterface } from "node:readline";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -8,7 +10,9 @@ import { connection } from "./connection.mjs";
 import { createConnector } from "./connector.mjs";
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)));
-const [mode, filename, ...extra] = process.argv.slice(2);
+const [mode, ...args] = process.argv.slice(2);
+const fresh = mode === "discover" && args[0] === "--new";
+const [filename, ...extra] = fresh ? args.slice(1) : args;
 const defaultFile = "gallery.local.json";
 let reader, lines;
 async function ask(message, fallback) {
@@ -54,26 +58,21 @@ async function discover() {
         (await ask("New API stack name, unique per library [family]: ")) ||
         "family";
     checkName(name);
-    const region = await ask("AWS region shown in photo-copy Storage setup: ");
+    const account = fresh
+        ? await ask("AWS account (12 digits): ")
+        : "{{AWS_ACCOUNT_NO}}";
+    if (fresh && !/^\d{12}$/.test(account))
+        throw Error("Enter a 12-digit account.");
+    const region = await ask(
+        fresh
+            ? "AWS region: "
+            : "AWS region shown in photo-copy Storage setup: ",
+    );
     if (!/^[a-z]{2}(-[a-z]+)+-\d+$/.test(region))
         throw Error("Enter a region such as us-east-1.");
-    let text = "";
-    do {
-        text += await ask(
-            text
-                ? ""
-                : "Paste Full API configuration (JSON) from photo-copy and press Enter:\n",
-        );
-        if (!text.startsWith("{"))
-            throw Error("Expected photo-copy JSON beginning with {");
-    } while (
-        !text.endsWith("}") ||
-        text.split("{").length !== text.split("}").length
-    );
-    const { api } = parse(text);
+    const api = fresh ? await newLibrary() : await importLibrary();
     const fields = [
-        "bucket",
-        "table",
+        ...(fresh ? [] : ["bucket", "table"]),
         "prefix",
         "library",
         "catalogId",
@@ -106,10 +105,12 @@ async function discover() {
     const binding = Object.fromEntries(fields.map((k) => [k, api[k]]));
     const config = {
         [name]: {
-            account: "{{AWS_ACCOUNT_NO}}",
+            account,
+            ...(fresh ? { storage: true } : {}),
             region,
             api: {
                 ...binding,
+                ...(fresh ? { uploads: true } : {}),
                 origins: api.origins,
                 verifiers: createConnector(),
             },
@@ -132,6 +133,46 @@ async function discover() {
         JSON.stringify(file),
     );
 }
+async function newLibrary() {
+    const library = await ask("Library: ");
+    const prefix = (await ask("Media prefix [photo-copy]: ")) || "photo-copy";
+    const origins = (await ask("Trusted HTTPS origins (comma separated): "))
+        .split(",")
+        .map((o) => o.trim());
+    if (
+        library.includes("/") ||
+        ![library, ...prefix.split("/")].every(
+            (part) =>
+                /^[-a-zA-Z0-9_.]+$/.test(part) && part !== "." && part !== "..",
+        )
+    )
+        throw Error(
+            "Use a library name and prefix segments containing letters, digits, dots, underscores or hyphens.",
+        );
+    return {
+        library,
+        prefix,
+        origins,
+        catalogId: randomUUID(),
+        generation: "1",
+    };
+}
+async function importLibrary() {
+    let text = "";
+    do {
+        text += await ask(
+            text
+                ? ""
+                : "Paste Full API configuration (JSON) from photo-copy and press Enter:\n",
+        );
+        if (!text.startsWith("{"))
+            throw Error("Expected photo-copy JSON beginning with {");
+    } while (
+        !text.endsWith("}") ||
+        text.split("{").length !== text.split("}").length
+    );
+    return parse(text).api;
+}
 async function existing() {
     const deploying = mode === "deploy";
     if (deploying && !filename && !process.stdin.isTTY)
@@ -148,7 +189,8 @@ async function existing() {
     );
     reader?.close();
     reader = undefined;
-    const entries = Object.entries(parse(readFileSync(file, "utf8")));
+    const original = readFileSync(file, "utf8");
+    const entries = Object.entries(parse(original));
     const [name, config] = entries[0] ?? [];
     if (
         entries.length !== 1 ||
@@ -171,16 +213,21 @@ async function existing() {
             options,
         );
         const cdk = resolve("node_modules/aws-cdk/bin/cdk");
-        execFileSync(
-            process.execPath,
-            [cdk, "diff", stack, "--method", "template"],
-            options,
-        );
-        execFileSync(
-            process.execPath,
-            [cdk, "deploy", stack, "--require-approval", "any-change"],
-            options,
-        );
+        function deploy(target) {
+            execFileSync(
+                process.execPath,
+                [cdk, "diff", target, "--method", "template"],
+                options,
+            );
+            execFileSync(
+                process.execPath,
+                [cdk, "deploy", target, "--require-approval", "any-change"],
+                options,
+            );
+        }
+        if (config.storage === true || config.api.uploads === true)
+            prepareLibrary(name, config, file, original, deploy);
+        deploy(stack);
         try {
             await configureMediaCors(stack, config, ask);
         } catch (error) {
@@ -205,7 +252,7 @@ async function existing() {
 try {
     if (["-h", "--help"].includes(filename)) {
         console.log(
-            "Usage: npm run discover:api-config -- [FILE]\n       npm run deploy:api -- [FILE]\n       npm run connect:api -- [FILE] [KEY_FILE]\n\nCreate a new configuration, deploy it, or retrieve connection details without deploying. Deployment asks before changing media bucket CORS. FILE defaults to gallery.local.json. KEY_FILE is the path of a moved private key.\n\nOptions:\n  -h, --help    Show this help.",
+            "Usage: npm run discover:api-config -- [--new] [FILE]\n       npm run deploy:api -- [FILE]\n       npm run connect:api -- [FILE] [KEY_FILE]\n\nUse --new for standalone storage and uploads. Otherwise import an existing photo-copy configuration, deploy it, or retrieve connection details without deploying. Deployment asks before changing media bucket CORS. FILE defaults to gallery.local.json. KEY_FILE is the path of a moved private key.\n\nOptions:\n  -h, --help    Show this help.",
         );
     } else if (extra.length > (mode === "connect" ? 1 : 0))
         throw Error("Supply only one configuration file path.");

@@ -11,5 +11,6 @@ export async function handler(event) {
         actual,
         Buffer.from(verifier ?? "0".repeat(64), "hex"),
     );
-    return { isAuthorized: Boolean(verifier && valid) };
+    if (!verifier || !valid) return { isAuthorized: false };
+    return { isAuthorized: true, context: { keyId: token[1] } };
 }

@@ -1,6 +1,11 @@
+import { uploads } from "./uploads.mjs";
 import { attachment } from "./attachment.mjs";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+    GetObjectCommand,
+    S3Client,
+    UploadPartCommand,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import {
     compatible,
@@ -72,8 +77,12 @@ async function route(c, event, sequence) {
     const query = event.queryStringParameters ?? {};
     const purging = path === "/v2/purges" || path.startsWith("/v2/purges/");
     const match = /^\/v2\/media\/([a-f0-9]{64})$/.exec(path);
+    const uploading =
+        path === "/v2/thumbnail-settings" ||
+        /^\/v2\/uploads(?:\/|$)/.test(path);
     if (method === "GET") {
         requireInput(!event.body);
+        if (uploading) return uploads(c, method, path, query);
         if (purging) return purge(c, method, path, query);
         if (path === "/v2/categories") return categories(c, query);
         const listing = /^\/v2\/(media|snapshot|changes)$/.exec(path);
@@ -92,6 +101,9 @@ async function route(c, event, sequence) {
                     "media-urls",
                     "download-original",
                     capability,
+                    ...(c.uploads
+                        ? ["phone-backup", "thumbnail-settings"]
+                        : []),
                     "permanent-trash-deletion",
                 ],
             };
@@ -113,6 +125,10 @@ async function route(c, event, sequence) {
         ...body
     } = input;
     compatible(catalogId === c.catalogId && generation === c.generation);
+    if (uploading) {
+        requireInput(method === "POST" && input.catalogId && input.generation);
+        return uploads(c, method, path, body);
+    }
     if (purging) {
         requireInput(method === "POST" && input.catalogId && input.generation);
         return purge(c, method, path, query, input);
@@ -132,6 +148,13 @@ async function route(c, event, sequence) {
     throw new GalleryError(400, "Check the gallery route and method.");
 }
 
+export function signUploadPart(client, input) {
+    return getSignedUrl(client, new UploadPartCommand(input), {
+        expiresIn: 300,
+        unhoistableHeaders: new Set(["x-amz-checksum-sha256"]),
+    });
+}
+
 export function createHandler(
     env,
     send,
@@ -139,6 +162,7 @@ export function createHandler(
     list = listPage,
     now = Date.now,
     sendStorage = (command, options) => storage.send(command, options),
+    signPart = (input) => signUploadPart(storage, input),
 ) {
     const {
         LIBRARY: library,
@@ -156,6 +180,8 @@ export function createHandler(
         send,
         storage: sendStorage,
         sign: signRead,
+        signPart,
+        uploads: env.UPLOADS === "true",
         list,
         now,
     };
@@ -170,7 +196,11 @@ export function createHandler(
             );
             await validate(c);
             const sequence = await control(c);
-            const result = await route(c, event, sequence);
+            const result = await route(
+                { ...c, keyId: event.requestContext.authorizer?.lambda?.keyId },
+                event,
+                sequence,
+            );
             return response(200, {
                 library,
                 catalogId,

@@ -1,5 +1,22 @@
 # Changelog
 
+## [Phone backup and guided cleanup] - 2026-12-24
+
+### Added
+
+- Choose photos and videos, check for existing copies and back up missing files directly to S3. Resume interrupted uploads and open verified files in the gallery.
+- Review verified copies before manually freeing space. Keep the source when a picker may have converted a file or omitted a paired photo or video.
+- Set thumbnail sizes and quality per library using the settings shared with photo-copy. A missing preview can be retried independently.
+- Create a standalone library or enable [Phone backup](docs/operations.md#phone-backup) on an existing v2 library.
+
+### Changed
+
+- Deploy the matching owner API before publishing the website. New backups require a timestamp. The gallery uses capture information first, estimates from file modification time last and asks for a date if necessary.
+
+### Security
+
+- Uploads default to off. Setting `api.uploads` to `true` lets every valid library key upload files and change shared thumbnail settings. Review trusted origins and transfer costs before enabling uploads.
+
 ## [Permanent Trash deletion] - 2026-12-22
 
 ### Added

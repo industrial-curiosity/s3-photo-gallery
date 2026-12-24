@@ -27,6 +27,7 @@
     "fs-extra": "^11.4.1",
     "globals": "^17.15.0",
     "jest": "^30.5.2",
+    "js-sha256": "1.1.0",
     "simple-free-encryption-tool": "5.0.1",
     "simple-recursive-checksum": "^0.0.15",
     "source-map-support": "^0.5.21",

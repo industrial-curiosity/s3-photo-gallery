@@ -446,6 +446,15 @@ export function library(config, request, signal, notice) {
     return {
         sync,
         current,
+        // A backup can be opened before the change feed reaches it. Keep the
+        // normal removal guard and leave the sync checkpoint untouched.
+        backupRecord(item) {
+            active();
+            merge([item]);
+            const record = records.get(item.id);
+            if (!record || record.cloudTrashed) throw Error("Item unavailable");
+            return record;
+        },
         save: (...args) => exclusive(() => save(...args)),
         resume: (...args) => exclusive(() => resume(...args)),
         acknowledge: actions.acknowledge,

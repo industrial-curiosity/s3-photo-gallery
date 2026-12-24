@@ -15,17 +15,18 @@ const version = stamp.slice(2, 8) + "." + stamp.slice(8, 12);
 const files = readdirSync(src).filter(
     (f) => f === "industrial-curiosity.png" || /\.(css|svg|mjs|webmanifest)$/.test(f) && f !== "sw.mjs",
 );
-const storage = await build({
-    entryPoints: [src + "/storage.mjs"],
-    bundle: true,
-    format: "esm",
-    platform: "browser",
-    write: false,
-});
-const asset = (file) =>
-    file === "storage.mjs"
-        ? storage.outputFiles[0].contents
-        : readFileSync(src + "/" + file);
+const bundles = new Map();
+for (const file of ["storage.mjs", "phone-worker.mjs"]) {
+    const bundle = await build({
+        entryPoints: [src + "/" + file],
+        bundle: true,
+        format: "esm",
+        platform: "browser",
+        write: false,
+    });
+    bundles.set(file, bundle.outputFiles[0].contents);
+}
+const asset = (file) => bundles.get(file) ?? readFileSync(src + "/" + file);
 const hash = createHash("sha256");
 for (const f of [...files, "index.html", "sw.mjs"])
     hash.update(f).update(asset(f));

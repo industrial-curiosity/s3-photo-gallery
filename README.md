@@ -1,6 +1,6 @@
 # S3 Photo Gallery
 
-Browse and manage private photo-copy libraries from a browser or installed PWA. Each library uses its own AWS API, S3 media and DynamoDB v2 catalog. Connect multiple libraries on one device without registering a gallery account.
+Browse, back up and manage private photo libraries from a browser or installed PWA. Each library uses its own AWS API, S3 media and DynamoDB v2 catalog. Connect multiple libraries on one device without registering a gallery account.
 
 **We recommend hosting the entire gallery yourself.** You can also deploy only the API and opt in to the website at photos.industrialcuriosity.com. Whoever publishes that website can change the code that handles your credentials and private photos.
 
@@ -15,7 +15,7 @@ npm test
 npm run test:stacks
 ```
 
-Follow the [operator guide](docs/operations.md) to prepare a v2 library, generate a connector key and configure hosting. Start with an isolated test library. The [one-off AWS rehearsal](docs/gallery-rehearsal.md) covered one synthetic original. Large migrations and conversion remain unverified. Media without prepared thumbnails shows a placeholder.
+Follow the [operator guide](docs/operations.md) to prepare a v2 library, generate a connector key and configure hosting. For a new library without photo-copy or to enable uploads on an existing API, see [Phone backup](docs/operations.md#phone-backup). Start with an isolated test library. The [one-off AWS rehearsal](docs/gallery-rehearsal.md) covered one synthetic original. Large migrations and conversion remain unverified. Media without prepared thumbnails shows a placeholder.
 
 ## Connect a photo-copy library to an existing website
 
