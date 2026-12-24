@@ -11,10 +11,27 @@ const failures = {
 };
 const unsupported =
     "Unrecognized format. Choose a supported photo or video file.";
-const decodeFailed =
-    "This browser could not decode a preview. Keep the source for comparison and retry on another device.";
 const encodingFailed =
     "This browser could not verify the requested WebP preview. Retry on another device.";
+
+export const previewReasons = Object.freeze({
+    image: "This phone couldn’t open the photo to make a preview. Try another browser.",
+    video: "This phone couldn’t open the video to make a preview. Try another browser.",
+    timeout:
+        "Waiting for a video frame timed out. Retry previews or try another browser.",
+    dimensions:
+        "The media did not provide a usable image size. Try another browser.",
+    canvas: "This phone couldn’t draw a smaller image. Retry previews on another device.",
+    webp: "This browser could not verify the requested WebP preview. Retry on another device.",
+    settings:
+        "Open Settings → Shared thumbnails, check sizes and qualities, then retry previews.",
+    publication: "The preview transfer failed. Reconnect and retry previews.",
+});
+export function previewFailure(reason) {
+    return Object.assign(new Error(previewReasons[reason]), {
+        previewReason: reason,
+    });
+}
 
 async function hash(file, range, signal, onProgress) {
     signal?.throwIfAborted();
@@ -70,20 +87,25 @@ export function hashRange(blob, signal) {
 }
 
 function fit(source, width, height, edge) {
-    if (!width || !height) throw new Error(decodeFailed);
+    if (!width || !height) throw previewFailure("dimensions");
     const scale = Math.min(1, edge / Math.max(width, height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
-    canvas
-        .getContext("2d")
-        .drawImage(source, 0, 0, canvas.width, canvas.height);
+    try {
+        canvas
+            .getContext("2d")
+            .drawImage(source, 0, 0, canvas.width, canvas.height);
+    } catch {
+        throw previewFailure("canvas");
+    }
     return canvas;
 }
 
 function videoEvent(video, event, signal) {
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(fail, 15000);
+        signal?.throwIfAborted();
+        const timer = setTimeout(() => fail({ type: "timeout" }), 15000);
         function cleanup() {
             clearTimeout(timer);
             video.removeEventListener(event, ready);
@@ -94,9 +116,15 @@ function videoEvent(video, event, signal) {
             cleanup();
             resolve();
         }
-        function fail() {
+        function fail(event) {
             cleanup();
-            reject(new Error(decodeFailed));
+            reject(
+                signal?.aborted
+                    ? signal.reason
+                    : previewFailure(
+                          event?.type === "timeout" ? "timeout" : "video",
+                      ),
+            );
         }
         video.addEventListener(event, ready);
         video.addEventListener("error", fail);
@@ -143,9 +171,9 @@ async function resize(file, kind, edge, signal) {
         } finally {
             image.close();
         }
-    } catch {
+    } catch (error) {
         signal?.throwIfAborted();
-        throw new Error(decodeFailed);
+        throw error.previewReason ? error : previewFailure("image");
     }
 }
 
@@ -170,9 +198,13 @@ function verifyFormat(bytes, lossless) {
 }
 
 function pixels(canvas) {
-    return canvas
-        .getContext("2d")
-        .getImageData(0, 0, canvas.width, canvas.height).data;
+    try {
+        return canvas
+            .getContext("2d")
+            .getImageData(0, 0, canvas.width, canvas.height).data;
+    } catch {
+        throw previewFailure("canvas");
+    }
 }
 
 async function verifyPreview(canvas, blob, lossless) {
@@ -226,9 +258,7 @@ export async function makePreview(file, kind, settings, slot, signal) {
         quality < 1 ||
         quality > 100
     )
-        throw new Error(
-            "Check the thumbnail sizes and qualities in Settings and retry.",
-        );
+        throw previewFailure("settings");
     const canvas = await resize(file, kind, edge, signal);
     signal?.throwIfAborted();
     try {
@@ -239,8 +269,8 @@ export async function makePreview(file, kind, settings, slot, signal) {
         const preview = await verifyPreview(canvas, blob, quality === 100);
         signal?.throwIfAborted();
         return preview;
-    } catch {
+    } catch (error) {
         signal?.throwIfAborted();
-        throw new Error(encodingFailed);
+        throw error.previewReason ? error : previewFailure("webp");
     }
 }

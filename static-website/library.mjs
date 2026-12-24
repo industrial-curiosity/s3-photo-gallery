@@ -456,7 +456,13 @@ export function library(config, request, signal, notice) {
             return record;
         },
         save: (...args) => exclusive(() => save(...args)),
-        resume: (...args) => exclusive(() => resume(...args)),
+        // A suspended window may own the edit lock. Only its owner can
+        // replay edits. Other windows can browse and retry on next refresh.
+        resume: (...args) => navigator.locks
+            ? navigator.locks.request(pending, { ifAvailable: true }, (lock) =>
+                  lock ? resume(...args) : undefined,
+              )
+            : resume(...args),
         acknowledge: actions.acknowledge,
         namespace,
         persist,
@@ -481,11 +487,11 @@ export function library(config, request, signal, notice) {
             active();
             return records;
         },
-        ...previews(request, namespace, signal, persist, available),
+        ...previews(request, namespace, signal, () => persist && loaded, available),
     };
 }
 
-function previews(request, namespace, signal, persist, currentItem) {
+function previews(request, namespace, signal, cacheReady, currentItem) {
     const jobs = new Map(),
         queue = new Map();
     // Share one budget scan among previews finishing together.
@@ -536,7 +542,7 @@ function previews(request, namespace, signal, persist, currentItem) {
         });
     }
     async function load(item, size, entry, key) {
-        if (persist) {
+        if (cacheReady()) {
             const hit = await transaction("previews", (s) => s.get(key)).catch(
                 () => null,
             );
@@ -552,7 +558,7 @@ function previews(request, namespace, signal, persist, currentItem) {
         const blob = await response.blob();
         if (!(await matches(blob, entry.sha256))) return null;
         signal.throwIfAborted();
-        if (persist && currentItem(item)) storePreview(key, blob, item);
+        if (cacheReady() && currentItem(item)) storePreview(key, blob, item);
         return blob;
     }
     async function preview(item, size) {

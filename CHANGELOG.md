@@ -1,5 +1,22 @@
 # Changelog
 
+## [Android sharing and mobile backup recovery] - 2026-12-24
+
+### Added
+
+- Share photos and videos from Android Gallery to the installed app. A single saved library opens automatically. With several libraries, tap one destination. Eligible uploads start after the entire batch is checked.
+- Use **Browse device files** when the photo picker omits an album. Files chosen inside the app still require **Back up files**.
+- Review failed attempts in backup history, including the stage and known cause of a failure even after a successful retry.
+
+### Fixed
+
+- A missing preview now has its own explanation and retry action. Repairing it preserves the verified original and its date.
+- The gallery can open after sharing while another window holds the edit lock. Checking for unfinished edits no longer triggers an unsaved changes warning.
+
+### Security
+
+- Install from a trusted host. If the service worker misses a share, the host may receive the files before library selection. See [Phone backup](docs/operations.md#phone-backup).
+
 ## [Phone backup and guided cleanup] - 2026-12-24
 
 ### Added

@@ -1,5 +1,5 @@
 import { dateFields } from "./media-date.mjs";
-import { hashRange, makePreview } from "./phone-media.mjs";
+import { hashRange, makePreview, previewFailure } from "./phone-media.mjs";
 
 export function mediaUrl(value) {
     const url = new URL(value);
@@ -43,8 +43,15 @@ async function uploadPart(request, path, job, input, signal) {
         !etag ||
         response.headers.get("x-amz-checksum-sha256") !== checksum
     )
-        throw Error(
-            "Upload interrupted. Check your connection and retry the upload.",
+        throw Object.assign(
+            Error(
+                response.ok
+                    ? "Upload interrupted. Storage did not confirm the part and its checksum. Retry the upload."
+                    : "Upload interrupted. Storage returned HTTP " +
+                          response.status +
+                          ". Retry the upload.",
+            ),
+            { storage: true, status: response.status },
         );
     signal.throwIfAborted();
     await request(path + "/parts", { ...part, etag });
@@ -97,8 +104,7 @@ export async function renderSlot(
     signal,
     remember,
 ) {
-    if (!parent.settings)
-        throw Error("Check thumbnail settings and retry previews.");
+    if (!parent.settings) throw previewFailure("settings");
     const { blob, width, height, id, checksum, composite } = await makePreview(
         input.file,
         item.kind,
@@ -119,14 +125,19 @@ export async function renderSlot(
         size: blob.size,
         composite,
     };
-    const job = await request("uploads", body);
-    return transfer(
-        request,
-        job,
-        { file: blob, parts: [{ size: blob.size, checksum }] },
-        signal,
-        () => {},
-    );
+    try {
+        const job = await request("uploads", body);
+        return await transfer(
+            request,
+            job,
+            { file: blob, parts: [{ size: blob.size, checksum }] },
+            signal,
+            () => {},
+        );
+    } catch {
+        signal.throwIfAborted();
+        throw previewFailure("publication");
+    }
 }
 export async function review(request, item, signal, comparison) {
     const [result] = (await request("uploads/check", { files: [source(item)] }))

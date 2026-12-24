@@ -1,3 +1,4 @@
+import { checkSharedMedia } from "./browser-shared-media.mjs";
 import { checkBackup } from "./browser-backup.mjs";
 import { checkPhoneMedia } from "./browser-phone-media.mjs";
 import { chromium } from "playwright";
@@ -7,6 +8,11 @@ import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { extname } from "node:path";
 import "./build-gallery.mjs";
+const supportedFilters = new Set(["--zoom-only", "--phone-only", "--gallery-mobile-only"]);
+for (const argument of process.argv.slice(2)) {
+    if (!supportedFilters.has(argument)) throw Error("Unsupported browser filter: " + argument);
+}
+const galleryMobileOnly = process.argv.includes("--gallery-mobile-only");
 const types = {
     ".html": "text/html",
     ".js": "text/javascript",
@@ -24,8 +30,11 @@ let servedTag = previous;
 let failWorker = false;
 let failures = 0;
 let missingAsset;
+let sharedPosts = 0;
+let rejectSharedMedia = false;
 const server = createServer((req, res) => {
     const pathname = new URL(req.url, "http://localhost").pathname;
+    if (req.method === "POST" && pathname === "/share-media") sharedPosts++;
     const path =
         pathname === "/" ? "/index.html" : pathname.replace(previous, tag);
     if ((failWorker && path === "/sw.js") || pathname === missingAsset) {
@@ -43,6 +52,12 @@ const server = createServer((req, res) => {
         return;
     }
     res.setHeader("content-type", types[extname(file)]);
+    if (rejectSharedMedia && path === "/sw.js") {
+        const worker = readFileSync(file, "utf8");
+        const marker = "    if (\n        event.request.mode";
+        assert.ok(worker.includes(marker), "rollback fixture must use the local recovery path");
+        return res.end(worker.replace(marker, "    return recovery();\n" + marker));
+    }
     if (!hostedMode || path.endsWith(".png")) return res.end(readFileSync(file));
     // Serve two distinct releases on localhost with the hosted trust gate enabled.
     const version = pathname.startsWith("/v/")
@@ -322,7 +337,7 @@ async function checkZoomedGallery(page) {
                     box.bottom <= view.offsetTop + view.height &&
                     box.width > 0 &&
                     box.height > 0,
-                reachable: [button, ...panel.querySelectorAll("button")].every(
+                reachable: [button, ...panel.querySelectorAll("button:not([data-install][hidden])")].every(
                     (el) => {
                         const rect = el.getBoundingClientRect();
                         if (!rect.width) return panel.hidden && el !== button;
@@ -1697,6 +1712,35 @@ async function checkRefresh(browser) {
             window.lockedPlayer.paused &&
             !document.querySelector("dialog video,.mg-playback"),
     );
+    await page.close();
+    const reopened = await context.newPage();
+    reopened.setDefaultTimeout(7000);
+    await reopened.goto(base);
+    await reopened.fill("#key", "dummy");
+    // Suspend the initial recovery check until a real online thumbnail
+    // renders. The cached index must take over when recovery resumes.
+    await reopened.evaluate(() => {
+        const request = navigator.locks.request.bind(navigator.locks);
+        const waiting = new Promise((resolve) => (window.resumeRecovery = resolve));
+        navigator.locks.request = (name, ...args) =>
+            name.endsWith(":batch")
+                ? waiting.then(() => request(name, ...args))
+                : request(name, ...args);
+    });
+    await reopened.click("#open");
+    await reopened.waitForSelector("article img");
+    assert.match(await reopened.textContent("#status"), /Checking unfinished edits/);
+    assert.equal(await reopened.evaluate(() =>
+        window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    ), true);
+    await reopened.evaluate(() => window.resumeRecovery());
+    await reopened.waitForSelector(".mg-count:has-text('100 in library')");
+    assert.equal(await reopened.textContent("#status"), "");
+    await reopened.locator("article > button:first-child").first().click();
+    await reopened.fill("dialog input[name=title]", "Unsaved draft");
+    assert.equal(await reopened.evaluate(() =>
+        window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    ), false);
     await context.close();
 }
 
@@ -2924,7 +2968,7 @@ async function checkGallery(browser) {
     await checkPermanentDeletion(browser);
     await checkRefresh(browser);
     await checkNavigation(browser);
-    for (const width of [1280, 390]) {
+    for (const width of galleryMobileOnly ? [390] : [1280, 390]) {
         const context = await browser.newContext({
             viewport: { width, height: 850 },
             hasTouch: width === 390,
@@ -4862,15 +4906,22 @@ let browser;
 try {
     browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
     hostedMode = false;
-    if (!process.argv.includes("--zoom-only")) {
-        const phone = await browser.newContext({viewport:{width:390,height:844}});
-        await markTest(phone);
-        await checkBackup(phone,base);
-        console.log("Phone backup, settings and recovery passed");
+    if (!galleryMobileOnly && !process.argv.includes("--zoom-only")) {
+        const shares = await browser.newContext({viewport:{width:390,height:844}});
+        await markTest(shares);
+        await checkSharedMedia(shares, base, () => sharedPosts, (reject) => { rejectSharedMedia = reject; });
+        assert.equal(sharedPosts, 1, "only the intentional missed-worker sample reaches the host");
+        await shares.close();
+        for (const width of [390, 1280]) {
+            const phone = await browser.newContext({viewport:{width,height:844}});
+            await markTest(phone);
+            await checkBackup(phone,base);
+            console.log("Phone backup, settings and recovery passed at", width, "px");
+        }
     }
-    if (!process.argv.includes("--zoom-only") && !process.argv.includes("--phone-only"))
+    if (!galleryMobileOnly && !process.argv.includes("--zoom-only") && !process.argv.includes("--phone-only"))
         for (const width of [1280, 390]) await checkConnectorReset(browser, width);
-    if (!process.argv.includes("--phone-only")) {
+    if (!galleryMobileOnly && !process.argv.includes("--phone-only")) {
         await checkInspection(browser);
         console.log("Photo and video inspection passed");
     }

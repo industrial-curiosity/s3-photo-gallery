@@ -168,3 +168,23 @@ The client journals confirmed targets in IndexedDB even if media caching is off.
 S3 listings, Lambda requests and duration, catalog operations and retained receipts incur costs. A fully populated 50,000-item library can require 300,000 version listings for first checks and verification alone. Current-object measurements exclude retained versions. The confirmation estimates current bytes, not a bill reduction. Existing signed links may work until deletion or expiry. Backups and copies outside the library are unaffected.
 
 Keep a connected gallery open for progress. After a permissions, retention or MFA failure, resolve the bucket restriction with the owner and use Retry cleanup. Do not bypass retention or remove a lock manually. For planned rollback stop submissions, drain pending work and deploy a compatible API without the purge routes and grants after approval. For emergency revocation remove the compromised verifier and deploy with approval. Recover pending work using a valid replacement connector. Keep removal-aware readers and history. Rolling back cannot restore deleted files.
+
+### Shared media isolation
+
+The page links to the stable `/app.webmanifest` so Android can check for changes
+across releases. The worker falls back to its versioned manifest and icon offline.
+
+The worker intercepts same-origin /share-media POST navigations before its GET
+cache filter. Multipart file parts stay in worker memory for up to 60 seconds.
+Each batch receives a random, single-use fragment token and a 303 root redirect;
+only the receiving root window can claim it through a MessageChannel. The window
+removes the fragment before restoring connections. Expiration, replay or worker
+replacement requests another share instead of replaying a POST. Unassigned bytes
+are never stored in IndexedDB or caches or forwarded by the handler.
+
+The worker rejects cross-origin web submissions. The receiving window uses
+the only saved library or shows one button per destination. After setup or
+unlock and tab ownership, Phone backup checks the entire batch and queues
+eligible missing files once per content ID. In-app pickers require submission. Unassigned review defers automatic updates; dismissal releases its files.
+Preview reasons are allowlisted local metadata per missing slot in the existing
+connector/catalog/generation queue; current original verification takes priority.

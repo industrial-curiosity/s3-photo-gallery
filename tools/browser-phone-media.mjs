@@ -51,6 +51,82 @@ export async function checkPhoneMedia(page, moduleUrl) {
         const decode = await reason(
             makePreview(heic, unsupported.kind, settings, 320),
         );
+        const stage = async (promise) =>
+            promise.then(
+                () => "unexpected success",
+                (error) => error.previewReason ?? error.name,
+            );
+        const stages = [];
+        stages.push(
+            await stage(
+                makePreview(
+                    photo,
+                    "photo",
+                    { ...settings, thumbnailSize: 1 },
+                    320,
+                ),
+            ),
+        );
+        const getContext = globalThis.HTMLCanvasElement.prototype.getContext;
+        try {
+            globalThis.HTMLCanvasElement.prototype.getContext = () => null;
+            stages.push(
+                await stage(makePreview(photo, "photo", settings, 320)),
+            );
+        } finally {
+            globalThis.HTMLCanvasElement.prototype.getContext = getContext;
+        }
+        const createElement = globalThis.document.createElement.bind(
+            globalThis.document,
+        );
+        const timeout = globalThis.setTimeout;
+        for (const mode of ["error", "timeout", "dimensions", "abort"]) {
+            const abort = new AbortController();
+            try {
+                globalThis.document.createElement = (tag) => {
+                    if (tag !== "video") return createElement(tag);
+                    const video = new EventTarget();
+                    Object.assign(video, {
+                        videoWidth: 0,
+                        videoHeight: 0,
+                        removeAttribute() {},
+                        load() {},
+                    });
+                    Object.defineProperty(video, "src", {
+                        set() {
+                            queueMicrotask(() => {
+                                if (mode === "abort") abort.abort();
+                                else if (mode !== "timeout")
+                                    video.dispatchEvent(
+                                        new Event(
+                                            mode === "dimensions"
+                                                ? "loadeddata"
+                                                : "error",
+                                        ),
+                                    );
+                            });
+                        },
+                    });
+                    return video;
+                };
+                globalThis.setTimeout = (callback, ms) =>
+                    timeout(callback, ms === 15000 ? 0 : ms);
+                stages.push(
+                    await stage(
+                        makePreview(
+                            photo,
+                            "video",
+                            settings,
+                            320,
+                            abort.signal,
+                        ),
+                    ),
+                );
+            } finally {
+                globalThis.document.createElement = createElement;
+                globalThis.setTimeout = timeout;
+            }
+        }
         const original = canvas.toBlob;
         canvas.width = viewer.width;
         canvas.height = viewer.height;
@@ -106,6 +182,7 @@ export async function checkPhoneMedia(page, moduleUrl) {
         );
         controller.abort();
         return {
+            stages,
             scan,
             range,
             progress,
@@ -125,6 +202,14 @@ export async function checkPhoneMedia(page, moduleUrl) {
     }, moduleUrl);
     const digest = (bytes) =>
         createHash("sha256").update(Buffer.from(bytes)).digest();
+    assert.deepEqual(result.stages, [
+        "settings",
+        "canvas",
+        "video",
+        "timeout",
+        "dimensions",
+        "AbortError",
+    ]);
     const photo = digest(result.photo);
     assert.equal(result.scan.id, photo.toString("hex"));
     assert.equal(
@@ -146,7 +231,7 @@ export async function checkPhoneMedia(page, moduleUrl) {
         result.composite,
         digest(digest(result.preview)).toString("base64") + "-1",
     );
-    assert.match(result.decode, /decode/);
+    assert.match(result.decode, /open the photo/);
     for (const error of result.errors) assert.match(error, /WebP/);
     assert.equal(result.cancelled, "AbortError");
 }

@@ -105,3 +105,42 @@ The focused browser test checks an estimated file modification time at mobile wi
 4. In the isolated library exercise missing configuration, a stale producer save, a stale PWA save and lossless output. Verify the next job uses the latest saved settings and earlier slots remain intact. Test interrupted completion, key revocation, rollback and retained objects. Record observed results separately from mocked checks. Do not migrate shared data or test deletion on personal media.
 
 For each phone, compare the JPEG, HEIC, MP4 and MOV dates in the source library, the exported file, the backup row and a second gallery session. Include a local timestamp without a zone, an explicit offset crossing a UTC day boundary, a video with only a movie header date and a file with only a modification time. Record any picker conversion. Change the device time zone and resume an interrupted transfer. Verify the original clock reading, date source, day filter and ordering. Correct an estimate with **Edit date**, reselect the file and confirm the correction survives.
+
+## Physical mobile backup acceptance
+
+Use disposable media and a test library with uploads enabled. Do not deploy this
+change to a live library for testing without explicit owner approval. Record OS,
+browser version, installed or browser mode, picker/provider shown, and pass/fail
+for every case; desktop emulation is separate evidence.
+
+1. On Android Chrome and iPhone Safari, in both browser and installed mode, open
+   Phone backup. Choose Camera media and a second album through Choose files.
+   Try Browse device files with DCIM/Camera or Pictures on Android and saved
+   copies in Files on iPhone. Record unavailable routes rather than assuming
+   every device exposes them. Provider exports may convert bytes.
+2. Select a photo, video, duplicate, document and unavailable cloud file. Check
+   individual results, cancel a subsequent picker and select the same file
+   again. Close or lock while a picker is open; its late result must be ignored.
+3. On a trusted Android installation, share disposable Gallery media to S3
+   Gallery. With one saved library, expect no selection. With several, tap one
+   library button. Unlock only if prompted. Confirm the entire batch is checked
+   before eligible uploads begin automatically. Repeat with duplicates and an
+   unsupported file. In-app pickers still wait for **Back up files**.
+   Leave a second gallery window open during a share. Close Phone backup
+   after the upload finishes. Confirm the gallery displays photos and reloads
+   without a warning. Edit a title without saving and confirm that reloading
+   now warns about unsaved changes. Cancel the reload and discard the draft.
+   Try two shares, dismissal, offline receipt, locked libraries, uploads disabled
+   and backup already open in another tab. Keep existing queue work intact.
+4. Back up a file whose previews cannot be rendered on that phone. Confirm the
+   original is Backed up independently, read the missing-slot explanation,
+   open the original and compare it with the source. Keep uncertain sources.
+   Retry previews, reopen and reselect identical bytes; verify the original date
+   and ready preview remain unchanged. Repeat in a second library to check
+   warnings do not cross destinations.
+5. If S3 Gallery is absent from Share, use either in-app chooser. Record this as
+   OS registration behavior, separately from application failures. Do not send
+   private files to diagnose registration. Report the case, expected/actual
+   result and versions without credentials or private filenames.
+
+Physical results for this change are pending manual execution by the owner.

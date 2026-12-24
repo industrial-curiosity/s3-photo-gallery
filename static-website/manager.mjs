@@ -1636,10 +1636,10 @@ export function mount(
             reindex();
         },
         working: () => pending || recovering || Boolean(interrupted),
-        busy: () =>
-            pending ||
-            recovering ||
-            Boolean(editor?.panel.open && editor.dirty()),
+        unsaved: () => pending || Boolean(editor?.panel.open && editor.dirty()),
+        busy() {
+            return recovering || this.unsaved();
+        },
         destroy() {
             clearTimeout(scrollTimer);
             disposed = true;

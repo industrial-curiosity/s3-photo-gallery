@@ -12,8 +12,11 @@ const base = ".gallery-build";
 const src = "static-website";
 const stamp = new Date().toISOString().replace(/\D/g, "");
 const version = stamp.slice(2, 8) + "." + stamp.slice(8, 12);
+const manifestFile = "app.webmanifest";
+const manifest = JSON.parse(readFileSync(src + "/" + manifestFile, "utf8"));
+const installFiles = [manifestFile, ...manifest.icons.map((icon) => icon.src)];
 const files = readdirSync(src).filter(
-    (f) => f === "industrial-curiosity.png" || /\.(css|svg|mjs|webmanifest)$/.test(f) && f !== "sw.mjs",
+    (f) => installFiles.includes(f) || f === "industrial-curiosity.png" || /\.(css|svg|mjs|webmanifest)$/.test(f) && f !== "sw.mjs",
 );
 const bundles = new Map();
 for (const file of ["storage.mjs", "phone-worker.mjs"]) {
@@ -40,6 +43,9 @@ for (const directory of [assets, release])
 mkdirSync(assets + folder, { recursive: true });
 mkdirSync(release, { recursive: true });
 for (const file of files) writeFileSync(assets + folder + file, asset(file));
+// Installed apps need a stable manifest URL across releases. Keep its relative
+// icon alongside it, and retain both versioned assets for offline fallback.
+for (const file of installFiles) writeFileSync(release + "/" + file, asset(file));
 const page = readFileSync(src + "/index.html", "utf8")
     .replaceAll("__ROOT__", folder)
     .replaceAll("__VERSION__", version);
@@ -47,7 +53,7 @@ writeFileSync(assets + folder + "index.html", page);
 writeFileSync(release + "/index.html", page);
 const worker = readFileSync(src + "/sw.mjs", "utf8").replace(
     "__BUILD__",
-    JSON.stringify({ tag, folder, viewParameters, files: [...files, "index.html"] }),
+    JSON.stringify({ tag, folder, viewParameters, installFiles, files: [...files, "index.html"] }),
 );
 writeFileSync(release + "/sw.js", worker);
 // Previously installed clients still discover workers via release.json.

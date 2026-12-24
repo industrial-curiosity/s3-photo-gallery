@@ -50,7 +50,9 @@ Enter a unique stack name, 12-digit account, region, library, prefix and comma-s
 
 To correct a date after backup, choose **View in gallery → Exit fullscreen → Edit date**. Enter the date, time and offset, for example `2024-04-06T13:45:22+02:00`, and choose **Save**. Selecting the same file again preserves your correction.
 
-**Previous activity on this device** includes attempts that never finished. Choose the files again to check their current status. **Clear previous activity** removes local records. Browser storage can be evicted and the library can recover only jobs it received.
+Phone backup works on up to two different files at once. Other files wait in the queue. If the library is already saving the same file, choose **Retry check** shortly. Other files can continue. Only one tab manages each library’s queue to avoid sending the same work twice.
+
+**Previous activity on this device → Failed attempts** shows the file, local time, step and available reason even after a successful retry. A storage or library response code describes what that service reported. It may leave the underlying cause unknown. A preview failure alone does not mean the original failed. Clearing history also removes failed attempts from selected and queued items while keeping the work itself. Choose the files again to check their current status. **Clear previous activity** removes local records. Browser storage can be evicted and the library can recover only jobs it received.
 
 For missing previews, check **Settings → Shared thumbnails** and retry on a device that can decode the file. Settings affect new work. Review saved values beside edits after a conflict and save again only to replace them.
 
@@ -277,7 +279,7 @@ For planned rotation, generate another key, add its verifier alongside the old o
 
 Owners pay for S3 storage, reads and transfer, DynamoDB reads, transaction and index writes, API requests, Lambda, logging and website delivery. Budget separately for full original verification and backups. The first snapshot reads every metadata row. Receipt and change history grow with writes. Confirm regional charges before load tests.
 
-Each build replaces the generated files in `.gallery-build/assets` and `.gallery-build/release`. CDK packages one build. It uploads `/v/<tag>/` and `sw-<tag>.js` and records the previously published tag from `release.json` before publishing `index.html`, `sw.js` and `release.json`. After publication, cleanup keeps the current and immediately preceding published releases. It removes older recognized assets and abandoned uploads. The first publication without a previous tag and repeat publications of the same tag skip deletion. This uses no age limit and leaves S3 Versioning unchanged.
+Each build replaces the generated files in `.gallery-build/assets` and `.gallery-build/release`. CDK packages one build. It uploads `/v/<tag>/` and `sw-<tag>.js` and records the previously published tag from `release.json` before publishing `index.html`, `sw.js`, `release.json`, `app.webmanifest` and its SVG and PNG icons. After publication, cleanup keeps the current and immediately preceding published releases. It removes older recognized assets and abandoned uploads. The first publication without a previous tag and repeat publications of the same tag skip deletion. This uses no age limit and leaves S3 Versioning unchanged.
 
 Before approving a website deployment, review the two custom resources, their Lambda handler and CDK provider, roles, policies and logs. The handler lists website prefixes, reads the release manifest and can delete versioned website assets and workers. Keep unrelated files outside these paths. Budget for deployment-time Lambda, S3 requests and logs. API-only stacks do not run cleanup. If cleanup fails, check the deployment events and bucket permissions, allow rollback to finish and verify the served manifest before retrying. Rebuild a compatible Git revision with a fresh build stamp to roll back.
 
@@ -292,3 +294,53 @@ The header counts current originals and v1 thumbnails, including Trash and unref
 Visible online galleries share a measurement for 15 minutes. Hidden or closed galleries stop requesting pages. An outstanding request can finish. A scan of 50,000 originals and 100,000 thumbnails with full pages costs 150 S3 list requests and 15 API advances plus Lambda and DynamoDB work. No files are downloaded to measure storage.
 
 Deploy the approved owner API and exact listing grant before publishing the site. Older APIs omit the indicator. If unavailable, check connectivity, the two listing prefixes and the table permissions. The previous total stays visible during retry delays of one to fifteen minutes. Roll back the site before reverting the API and grant. Inert summaries need no migration. Only after explicit deployment approval, compare a separate test library of known sizes in two tabs, check that the second reuses the total and verify no further listing requests with both tabs closed.
+
+### Phone pickers, sharing and preview recovery
+
+Phone backup keeps Choose files and Back up files as separate steps. In Photo
+Library look for Albums. Browse device files opens an unrestricted chooser:
+Android may expose DCIM/Camera or Pictures; iPhone Files exposes saved copies.
+Some browsers show the same provider for both choices. Save a copy to Files if
+needed, but an export can change bytes. Canceling preserves the current selection.
+
+Install only a website publisher you trust. Supporting Android installations can
+receive Gallery → Share → S3 Gallery. A share is a multipart POST to the website:
+if worker interception fails, its bytes may reach the website host before you
+choose a library, even if that host rejects POST. In-app selection avoids that
+extra POST and does not need installation. Share registration may lag updates.
+On Android, try sharing one local JPEG from Files and expand the full app list.
+Look for **S3 Gallery**. Links, text and other documents are outside the registered
+types. In Chrome, open `about://webapks` and look for the gallery. Check **Update
+Status**. Reloading the page does not confirm an Android package update.
+To [schedule a WebAPK update](https://web.dev/articles/manifest-updates#test-manifest-updates),
+finish active backups, plug in the phone and connect to Wi-Fi. Close the gallery
+from Recents and force stop it in Android Settings → Apps. Tap **Update** in
+`about://webapks`, check for **Pending**, open the gallery once, then close it
+and force stop it again. After a few minutes check for **Successful**.
+If the gallery is absent from the WebAPK list, open the site in
+a regular Chrome tab. When Chrome offers installation, select **Install app**
+on the welcome screen or in the library menu. You can also check Chrome’s
+**⋮ → Install and create shortcut → Install** or **Add to Home screen → Install app**.
+Keep the current installation and site data while troubleshooting missing shares.
+A shortcut alone cannot receive shares. On iPhone use the in-app pickers.
+Sharing starts backup automatically and can incur the usual upload charges.
+With one saved library, sharing goes directly there. With several, tap the
+destination once. Connect a first library or unlock it if prompted. After the
+whole batch is checked, eligible missing files upload automatically. Check the
+list for skipped files and any dates you need to enter. To review before
+uploading, use either in-app picker instead.
+Unassigned shares are held only in memory; dismissing or closing loses them.
+
+A thumbnail or viewer preview is independent of the verified original. Read the
+missing-slot reason: retry a timeout, use another browser for media opening or
+drawing failures, check Settings → Shared thumbnails for settings errors, or
+reconnect after publication failure. Retry previews repairs missing slots; after
+reopening, select the same original bytes again. Open and compare the saved
+original, including edits and paired Live/Motion files, and keep uncertain sources.
+
+To disable OS sharing, remove share_target from the manifest while retaining the
+worker POST handler and making it return its local recovery response before
+parsing file parts. Stale registrations must receive in-app chooser instructions
+without forwarding the POST. Rolling
+back to a build without that handler can expose stale shares to the host; tell
+users to avoid Share and use Choose files instead. No catalog migration is needed.

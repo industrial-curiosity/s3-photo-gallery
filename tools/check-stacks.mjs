@@ -229,11 +229,17 @@ try {
     const staged = stagedWebsiteFiles(assets);
     const entry = stagedWebsiteFiles(release);
     assert.deepEqual(readdirSync(entry).sort(), [
+        "app.webmanifest",
+        "icon-192.png",
+        "icon-512.png",
+        "icon.svg",
         "index.html",
         "release.json",
         "sw.js",
     ]);
     const { tag } = JSON.parse(readFileSync(join(entry, "release.json")));
+    for (const file of ["app.webmanifest", "icon-192.png", "icon-512.png", "icon.svg"])
+        assert.deepEqual(readFileSync(join(entry, file)), readFileSync(join(staged, "v", tag, file)));
     verifyRetention(site);
     const worker = "sw-" + tag + ".js";
     assert.deepEqual(readdirSync(staged).sort(), [worker, "v"]);

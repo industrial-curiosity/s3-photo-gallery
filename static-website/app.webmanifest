@@ -6,5 +6,29 @@
     "display": "standalone",
     "theme_color": "#125953",
     "background_color": "#faf9f5",
-    "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    "icons": [
+        { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+        { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+        {
+            "src": "icon.svg",
+            "sizes": "any",
+            "type": "image/svg+xml"
+        }
+    ],
+    "share_target": {
+        "action": "/share-media",
+        "method": "POST",
+        "enctype": "multipart/form-data",
+        "params": {
+            "files": [
+                {
+                    "name": "files",
+                    "accept": [
+                        "image/*",
+                        "video/*"
+                    ]
+                }
+            ]
+        }
+    }
 }

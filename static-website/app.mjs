@@ -1,3 +1,4 @@
+import { sharedMedia } from "./shared-media.mjs";
 import { phoneBackup } from "./phone-backup.mjs";
 import { thumbnailSettings } from "./thumbnail-settings.mjs";
 import { purgeCapability, purges, freezeTrash } from "./purges.mjs";
@@ -14,6 +15,7 @@ import {
     updateConnectors,
     verifyConnector,
 } from "./connectors.mjs";
+const shared = sharedMedia();
 const trustVersion = "connector-uploads";
 const el = (id) => document.getElementById(id);
 const notice = (message) => (el("status").textContent = message);
@@ -21,7 +23,7 @@ const selected = () => connectors().find((c) => c.id === el("saved").value);
 const channel = new BroadcastChannel("gallery-devices");
 let manager, controller, refresh, active;
 addEventListener("beforeunload", (event) => {
-    if (manager?.busy()) {
+    if (manager?.unsaved()) {
         event.preventDefault();
         event.returnValue = true;
     }
@@ -272,6 +274,32 @@ function showMenu(open) {
     trigger.setAttribute("aria-expanded", String(open));
 }
 trigger.onclick = () => showMenu(el("menu-actions").hidden);
+
+const installButtons = document.querySelectorAll("[data-install]");
+let installPrompt;
+function setInstallPrompt(event) {
+    installPrompt = event;
+    for (const button of installButtons) button.hidden = !event;
+}
+addEventListener("beforeinstallprompt", (event) => {
+    if (typeof event.prompt !== "function") return;
+    event.preventDefault();
+    setInstallPrompt(event);
+});
+addEventListener("appinstalled", () => setInstallPrompt());
+for (const button of installButtons) {
+    button.onclick = async () => {
+        const prompt = installPrompt;
+        if (!prompt) return;
+        setInstallPrompt();
+        showMenu(false);
+        try {
+            await prompt.prompt();
+        } catch {
+            notice("Couldn’t open installation. Check your browser menu for Install app.");
+        }
+    };
+}
 document.addEventListener("click", (event) => {
     if (!el("library-menu").contains(event.target)) showMenu(false);
 });
@@ -316,12 +344,13 @@ function leave(id) {
     notice("");
 }
 function lock() {
+    shared.clear();
     for (const c of connectors()) sessionStorage.removeItem(sessionName(c.id));
     leave(active);
 }
 function canLeave() {
     return (
-        !manager?.busy() ||
+        !manager?.unsaved() ||
         confirm("Leave this library and discard unsaved edits?")
     );
 }
@@ -356,6 +385,7 @@ function clearSession(id) {
 }
 channel.onmessage = ({ data }) => {
     if (data.forgot) {
+        if (shared.targets(data.forgot)) shared.clear();
         clearSession(data.forgot);
         if (
             data.forgot === active ||
@@ -389,6 +419,7 @@ el("forget").onclick = async () => {
         )
     )
         return;
+    shared.clear();
     notice("Removing library…");
     await updateConnectors((list) => {
         const index = list.findIndex((c) => c.id === id);
@@ -515,6 +546,7 @@ el("connect").onsubmit = async (event) => {
                 backup.open();
             };
         }
+        shared.adopt(config.id, backup);
         const meter = usage(
             config,
             pinned,
@@ -626,6 +658,31 @@ el("connect").onsubmit = async (event) => {
             autoplaySound,
             purge: cleanup && { prepare, run },
         });
+        let opening = true;
+        async function recover() {
+            if (!opening) return manager.recover(data.resume);
+            // A slow local journal must not hide the online gallery. This
+            // partial page never advances the index or authorizes edits.
+            const timer = setTimeout(async () => {
+                if (attempt.signal.aborted || !navigator.onLine) return;
+                notice("Checking unfinished edits · Loading photos…");
+                try {
+                    const page = await pinned("media?limit=40");
+                    if (!opening || attempt.signal.aborted) return;
+                    manager.update(page.items, false);
+                    notice("Partial results · Checking unfinished edits…");
+                } catch (error) {
+                    if (opening && !attempt.signal.aborted && !reject(error))
+                        notice("Still checking unfinished edits. " + error.message);
+                }
+            }, 1500);
+            try {
+                return await manager.recover(data.resume);
+            } finally {
+                clearTimeout(timer);
+                opening = false;
+            }
+        }
         refresh = async () => {
             if (offline.open || !navigator.onLine) return;
             meter.check();
@@ -636,7 +693,7 @@ el("connect").onsubmit = async (event) => {
             if (manager?.busy() || attempt.signal.aborted) return;
             pending = true;
             try {
-                if (navigator.onLine && (await manager.recover(data.resume)))
+                if (navigator.onLine && (await recover()))
                     channel.postMessage({ changed: config.id });
                 if (attempt.signal.aborted) return;
                 await data.sync(display, (records, sequence) => {
@@ -679,6 +736,7 @@ el("connect").onsubmit = async (event) => {
             }
             return;
         }
+        if (!active) el("setup").hidden = false;
         if (pin) rememberChoice(pin.id);
         if (pin && [401, 403].includes(error.status)) {
             sessionStorage.removeItem(sessionName(pin.id));
@@ -744,7 +802,8 @@ async function reconnect() {
     offline.close();
     if (active) refresh();
     else if (!el("trust").hidden || el("open").disabled) return;
-    else if (readSession(tabChoice)?.open) ready();
+    else if (shared.busy() && storedKey(selected()) && shared.targets(selected()?.id)) el("connect").requestSubmit();
+    else if (!shared.busy() && readSession(tabChoice)?.open) ready();
 }
 retryConnection.onclick = reconnect;
 function ready() {
@@ -753,6 +812,27 @@ function ready() {
     const choice = readSession(tabChoice);
     choices(choice?.id);
     const config = selected();
+    if (shared.pending) {
+        shared.start((id) => {
+            if (active) leave(id);
+            else {
+                controller?.abort();
+                el("connect").inert = false;
+                el("open").disabled = false;
+                choices(id);
+            }
+            if (!id || selected()?.id !== id) return;
+            if (storedKey(selected())) {
+                el("setup").hidden = true;
+                if (navigator.onLine) el("connect").requestSubmit();
+                return;
+            }
+            el("setup").hidden = false;
+            el("open").textContent = "Unlock and back up";
+            el(selected().encrypted ? "pass" : "key").focus();
+        }, () => { if (!resetPin) el("open").textContent = "Open library"; });
+        return;
+    }
     if (!choice?.open) return;
     // A shared default or remembered plaintext key cannot reopen a locked tab.
     if (!config || config.id !== choice.id || !sessionKey(config)) {
@@ -780,7 +860,7 @@ setInterval(() => {
     if (!document.hidden) refresh?.();
 }, 60000);
 function updateBlocked() {
-    if (backup?.busy() || settings.open || manager?.busy() || manager?.working()) return true;
+    if (shared.busy() || backup?.busy() || settings.open || manager?.busy() || manager?.working()) return true;
     if (el("setup").hidden || el("connect").hidden) return false;
     return Boolean(
         el("open").disabled ||

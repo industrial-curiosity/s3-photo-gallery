@@ -9,7 +9,7 @@
             content="default-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
         />
         <title>S3 Photo Gallery</title>
-        <link rel="manifest" href="__ROOT__app.webmanifest" />
+        <link rel="manifest" href="/app.webmanifest" />
         <link rel="icon" href="__ROOT__icon.svg" />
         <link rel="stylesheet" href="__ROOT__shell.css" />
         <link rel="stylesheet" href="__ROOT__manager.css" />
@@ -33,6 +33,7 @@
                 <button id="menu-trigger" aria-label="Library menu" aria-expanded="false" aria-controls="menu-actions"><span aria-hidden="true">☰</span></button>
                 <div id="menu-actions" hidden>
                     <button id="open-settings">Settings</button>
+                    <button type="button" data-install hidden>Install app</button>
                     <button id="switch"><span aria-hidden="true">🔒</span> <span id="lock-label"></span></button>
                 </div>
             </div>
@@ -65,10 +66,13 @@
             <form method="dialog"><button>Close</button></form>
             <h2 id="backup-title">Phone backup</h2>
             <input hidden type="file" id="backup-picker" multiple accept="image/*,video/*,.heic,.heif,.mov" aria-label="Select photos and videos" />
+            <input hidden type="file" id="backup-device-picker" multiple aria-label="Browse device photos and videos" />
+            <p>In Photo Library, look for Albums. On Android, try DCIM/Camera or Pictures in device storage. On iPhone, use Files for saved copies. Available folders depend on your device. Exporting a copy may change its bytes.</p>
             <div id="backup-controls">
                 <p id="backup-status" role="status"></p>
                 <button id="backup-choose" disabled>Choose files</button>
                 <button id="backup-submit" disabled>Back up files</button>
+                <button id="backup-browse" disabled>Browse device files</button>
                 <small id="backup-cost"></small>
             </div>
             <p id="backup-warning" role="alert"></p>
@@ -90,6 +94,7 @@
             <section id="welcome">
                 <img class="welcome-logo" src="__ROOT__icon.svg" alt="" width="220" height="220" />
                 <h1>Your photo libraries</h1>
+                <button type="button" data-install hidden>Install app</button>
                 <p>
                     Browse and edit photos directly in your own AWS storage.
                     Your connections stay in this browser.

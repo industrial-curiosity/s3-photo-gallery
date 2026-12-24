@@ -67,6 +67,7 @@ body {
     font-variant-numeric: tabular-nums;
 }
 #mast button,
+#shared-media button,
 #panel button {
     font: inherit;
     border: 0;
@@ -420,3 +421,23 @@ body:has(#gallery:not([hidden])) #status {
     #backup-controls { position: sticky; top: 0; z-index: 1; }
 }
 #backup input[type=datetime-local] { max-width: 100%; box-sizing: border-box; font: inherit; padding: 6px; }
+
+#shared-media {
+    max-width: 30rem;
+    margin: 2rem auto;
+    padding: 0 1rem;
+    text-align: center;
+}
+#shared-media div {
+    display: grid;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+#shared-media > button {
+    color: #125953;
+    background: transparent;
+}
+#shared-media div button {
+    min-height: 48px;
+    overflow-wrap: anywhere;
+}

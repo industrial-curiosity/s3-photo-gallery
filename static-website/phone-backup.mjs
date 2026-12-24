@@ -1,3 +1,4 @@
+import { previewReasons } from "./phone-media.mjs";
 import {
     dateFields,
     describeDate,
@@ -31,7 +32,7 @@ const descriptions = {
     compare: "A copy exists. Verify it before removing anything.",
     trash: "In Trash",
     cancelled: "Cancelled",
-    busy: "Another upload is in progress. Try again shortly.",
+    busy: "The library is already saving this same file. Other files can continue. Choose Retry check shortly to see if it finished.",
     conflict: "Content conflict. Keep the original.",
     unavailable: "Original unavailable. Keep the source.",
     failed: "Backup incomplete",
@@ -39,6 +40,41 @@ const descriptions = {
     done: "Finished",
     paused: "Paused",
 };
+const parallelUploads = 2;
+
+function recordFailure(item, stage, detail) {
+    item.failures ??= [];
+    item.failures.push({ at: Date.now(), stage, detail });
+}
+
+// Keep local history independent of changing queue state and raw service errors.
+function failureDetail(error) {
+    const status = error.status;
+    if (error.storage && status >= 200 && status < 300)
+        return "Storage did not confirm the uploaded part and checksum.";
+    if (Number.isInteger(status) && status >= 400 && status < 600) {
+        const service = error.storage ? "Storage" : "The library";
+        if (status === 409)
+            return (
+                service +
+                " reported a conflict (HTTP 409). A change may have happened during backup."
+            );
+        if (status === 429 || status === 503)
+            return (
+                service +
+                " could not accept the request at that time (HTTP " +
+                status +
+                ")."
+            );
+        return service + " rejected the request (HTTP " + status + ").";
+    }
+    if (!navigator.onLine) return "The device was offline.";
+    if (error.name === "TimeoutError") return "The request timed out.";
+    if (error.name === "TypeError")
+        return "The browser could not complete the request.";
+    return "The cause could not be confirmed.";
+}
+
 function add(parent, tag, text) {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -93,8 +129,9 @@ export function phoneBackup(
     openViewer,
 ) {
     const key = namespace + "backup:" + config.endpoint;
+    let picker = el("picker"),
+        devicePicker = el("device-picker");
     const dialog = el(),
-        picker = el("picker"),
         status = el("status"),
         warning = el("warning");
     const inputs = new Map(),
@@ -127,7 +164,26 @@ export function phoneBackup(
             }
         }
     }
-    el("choose").onclick = () => picker.click();
+    let pickerGeneration = 0;
+    function bindPicker(input) {
+        const generation = pickerGeneration;
+        input.onchange = () => {
+            const files = [...input.files];
+            input.value = "";
+            if (generation !== pickerGeneration || !alive()) return;
+            select(files).catch(() => {
+                if (alive()) {
+                    loading = picker.disabled = false;
+                    draw();
+                }
+            });
+        };
+    }
+    function launch(input) {
+        if (alive() && !loading && !checking && !active.size) input.click();
+    }
+    el("choose").onclick = () => launch(picker);
+    el("browse").onclick = () => launch(devicePicker);
     function invalidate() {
         epoch++;
         checking = false;
@@ -142,7 +198,8 @@ export function phoneBackup(
     session.addEventListener("abort", () => {
         dialog.close();
         stop();
-        picker.onchange = null;
+        picker.onchange = devicePicker.onchange = null;
+        el("browse").onclick = null;
         el("list").replaceChildren();
         el("actions").replaceChildren();
         el("past").replaceChildren();
@@ -150,6 +207,12 @@ export function phoneBackup(
         el("choose").onclick = el("submit").onclick = null;
     });
     function stop() {
+        pickerGeneration++;
+        picker.onchange = devicePicker.onchange = null;
+        for (const input of [picker, devicePicker])
+            input.replaceWith(input.cloneNode());
+        picker = el("picker");
+        devicePicker = el("device-picker");
         epoch++;
         loading = false;
         run?.abort();
@@ -235,13 +298,16 @@ export function phoneBackup(
 
         await update();
     }
-    async function open() {
+    async function open(sharedFiles, adopted, stillAssigned = () => true) {
         if (dialog.open) return;
         dialog.showModal();
         warning.textContent = "";
         status.textContent = "Recovering uploads…";
         picker.disabled = true;
-        el("choose").disabled = el("submit").disabled = true;
+        el("browse").disabled =
+            el("choose").disabled =
+            el("submit").disabled =
+                true;
         el("history").hidden = true;
         el("history").open = false;
         el("cost").textContent = "";
@@ -252,7 +318,7 @@ export function phoneBackup(
             if (!lock || !dialog.open || session.aborted) {
                 if (!session.aborted)
                     status.textContent =
-                        "Phone backup is open in another tab. Close it there and reopen here.";
+                        "Phone backup is open in another tab. Only one tab can manage this library’s queue so the same file won’t be sent twice. Close Phone backup there and reopen it here.";
                 return;
             }
             run = new AbortController();
@@ -267,7 +333,13 @@ export function phoneBackup(
             }
             if (alive()) {
                 picker.disabled = false;
+                for (const input of [picker, devicePicker]) bindPicker(input);
                 draw();
+                if (sharedFiles?.length && stillAssigned()) {
+                    adopted?.();
+                    await select(sharedFiles, true);
+                    sharedFiles = undefined;
+                }
             }
             await closed;
         };
@@ -332,8 +404,15 @@ export function phoneBackup(
                 (slot) => result.media?.thumbnails[slot]?.status !== "ready",
             ),
         });
+        for (const slot of [320, 1280]) {
+            if (!item.missingSlots.includes(slot))
+                delete item.previewReasons?.[slot];
+        }
+        if (["busy", "conflict", "unavailable"].includes(result.state))
+            recordFailure(item, "Library check", descriptions[result.state]);
+        item.previewError = "";
     }
-    async function select(files) {
+    async function select(files, autoStart = false) {
         if (!files.length || !alive()) return;
         const signal = run.signal;
         loading = picker.disabled = true;
@@ -363,6 +442,11 @@ export function phoneBackup(
                     ...dateFields(info),
                 });
                 inputs.set(item.id, { file, parts: info.parts });
+                const history = items.findLast(
+                    (other) => other.id === item.id && other.previewReasons,
+                );
+                if (history?.previewReasons)
+                    item.previewReasons = { ...history.previewReasons };
                 const prior = items.find(
                     (i) =>
                         queued(i) && !i.slot && i.id === item.id && !i.selected,
@@ -382,26 +466,31 @@ export function phoneBackup(
                 item.error = item.id
                     ? "Could not check the library. Reconnect and retry."
                     : error.message;
+                if (!signal.aborted)
+                    recordFailure(
+                        item,
+                        item.id ? "Library check" : "File check",
+                        item.id ? failureDetail(error) : item.error,
+                    );
             }
             signal.throwIfAborted();
             items.push(item);
         }
         loading = picker.disabled = false;
+        if (autoStart && alive() && navigator.onLine) {
+            const eligible = current().filter(
+                (item) =>
+                    item.state === "missing" &&
+                    !needsDate(item) &&
+                    item.include !== false,
+            );
+            if (eligible.length) return queue(eligible);
+        }
         await update();
     }
-    picker.onchange = () => {
-        const files = [...picker.files];
-        picker.value = "";
-        select(files).catch(() => {
-            if (alive()) {
-                loading = picker.disabled = false;
-                draw();
-            }
-        });
-    };
     function schedule() {
         if (!alive()) return;
-        while (active.size < 2) {
+        while (active.size < parallelUploads) {
             const item = items.find(
                 (i) => i.state === "queued" && !active.has(i.id),
             );
@@ -417,6 +506,14 @@ export function phoneBackup(
                         terminal(item.state)
                     )
                         return;
+                    if (!signal.aborted)
+                        recordFailure(
+                            item,
+                            item.state === "queued"
+                                ? "Starting backup"
+                                : (descriptions[item.state] ?? "Backup"),
+                            failureDetail(error),
+                        );
                     item.state = signal.aborted ? "paused" : "failed";
                     item.error = signal.aborted ? "" : error.message;
                 })
@@ -482,6 +579,8 @@ export function phoneBackup(
             changed();
             return;
         }
+        await check(item);
+        signal.throwIfAborted();
         item.state = "previews";
         draw();
         if (input && !item.compare) {
@@ -507,7 +606,20 @@ export function phoneBackup(
                         },
                     );
                 } catch (error) {
-                    item.previewError = error.message;
+                    signal.throwIfAborted();
+                    item.previewReasons ??= {};
+                    item.previewReasons[slot] = Object.hasOwn(
+                        previewReasons,
+                        error.previewReason,
+                    )
+                        ? error.previewReason
+                        : "unknown";
+                    recordFailure(
+                        item,
+                        slot === 320 ? "Thumbnail" : "Viewer preview",
+                        previewReasons[item.previewReasons[slot]] ??
+                            "Preview unavailable.",
+                    );
                 }
             }
         }
@@ -711,7 +823,11 @@ export function phoneBackup(
                 .join(" · "),
         );
         if (duplicate) {
-            add(node, "b", "Same file as another upload in this list");
+            add(
+                node,
+                "b",
+                "Same content as another file in this queue. Only one copy will be uploaded.",
+            );
             return;
         }
         const undated = needsDate(item);
@@ -746,8 +862,28 @@ export function phoneBackup(
                 "small",
                 formatBytes(item.progress) + " of " + formatBytes(item.size),
             );
-        if (item.error || item.previewError)
-            add(node, "p", item.error || item.previewError);
+        if (item.error) add(node, "p", item.error);
+        if (item.state === "verified" && item.missingSlots?.length) {
+            const groups = new Map();
+            for (const slot of item.missingSlots) {
+                const reason = item.previewReasons?.[slot];
+                const message = Object.hasOwn(previewReasons, reason)
+                    ? previewReasons[reason]
+                    : "Preview unavailable. Retry previews.";
+                const labels = groups.get(message) ?? [];
+                labels.push(slot === 320 ? "Thumbnail" : "Viewer preview");
+                groups.set(message, labels);
+            }
+            for (const [message, labels] of groups)
+                add(node, "p", labels.join(" and ") + ": " + message);
+            add(
+                node,
+                "p",
+                "Open the saved original to compare it. Keep the source until you’ve checked it.",
+            );
+            if (!inputs.has(item.id))
+                add(node, "p", "Choose the same file again to retry previews.");
+        }
         if (item.state === "verified")
             button(node, "View in gallery", () => viewFile(item));
         if (
@@ -759,8 +895,10 @@ export function phoneBackup(
                 try {
                     await check(item);
                     item.already = item.state === "verified";
-                } catch {
+                } catch (error) {
+                    if (!alive()) return;
                     item.error = "Reconnect and retry the library check.";
+                    recordFailure(item, "Library check", failureDetail(error));
                 }
                 await update();
             });
@@ -790,12 +928,6 @@ export function phoneBackup(
             item.missingSlots?.length &&
             inputs.has(item.id)
         ) {
-            if (!item.previewError)
-                add(
-                    node,
-                    "p",
-                    "Preview unavailable. Keep the original for comparison.",
-                );
             button(node, "Retry previews", () => queue([item]));
         }
         if (item.state === "cancelling") return;
@@ -856,9 +988,10 @@ export function phoneBackup(
     function previous(past, showRecent) {
         const history = el("history"),
             container = el("past");
-        history.hidden = !past.length;
+        const hasFailures = items.some((item) => item.failures?.length);
+        history.hidden = !past.length && !hasFailures;
         container.replaceChildren();
-        if (!past.length || (!history.open && !showRecent)) return;
+        if (history.hidden || (!history.open && !showRecent)) return;
         const seen = new Set();
         const recent = past
             .slice()
@@ -877,6 +1010,28 @@ export function phoneBackup(
             "p",
             "Past activity can’t tell you what’s still on your device. Choose files again before cleanup.",
         );
+        if (history.open && hasFailures) {
+            add(container, "h3", "Failed attempts");
+            const attempts = items.flatMap((item) =>
+                (item.failures ?? []).map((failure) => ({ item, failure })),
+            );
+            for (const { item, failure } of attempts.sort(
+                (a, b) => b.failure.at - a.failure.at,
+            )) {
+                const node = add(container, "article", "");
+                add(node, "strong", item.name);
+                add(
+                    node,
+                    "small",
+                    new Date(failure.at).toLocaleString() +
+                        " · " +
+                        failure.stage,
+                );
+                add(node, "p", failure.detail);
+                if (item.state === "verified")
+                    add(node, "p", "Original verified in a later check");
+            }
+        }
         for (const item of history.open ? past.slice().reverse() : recent) {
             const node = add(
                 showRecent && recent.includes(item) ? el("list") : container,
@@ -899,6 +1054,8 @@ export function phoneBackup(
         }
         button(container, "Clear previous activity", () => {
             items = items.filter((item) => item.selected || queued(item));
+            for (const item of items) delete item.failures;
+            history.open = false;
             update();
         });
     }
@@ -926,7 +1083,8 @@ export function phoneBackup(
         const running = jobs.some(
             (item) => !["paused", "failed"].includes(item.state),
         );
-        el("choose").disabled = picker.disabled || running || checking;
+        el("browse").disabled = el("choose").disabled =
+            picker.disabled || running || checking;
         el("choose").classList.toggle("primary", !ready.size);
         const submit = el("submit");
         submit.disabled = loading || checking || !included.length;
@@ -938,7 +1096,11 @@ export function phoneBackup(
         status.textContent = loading
             ? progress || "Checking files…"
             : running
-              ? "Backing up files. Keep this window open."
+              ? jobs.length > 1
+                  ? "The queue backs up at most " +
+                    parallelUploads +
+                    " different files at a time. The rest wait in the queue. Keep this window open."
+                  : "Backing up files. Keep this window open."
               : ready.size
                 ? included.length
                     ? "Ready to back up. Choosing new files replaces this selection."
